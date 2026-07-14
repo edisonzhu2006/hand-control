@@ -125,8 +125,12 @@ for event in detector.update(body3d, t, lead=posture['lead']):
 ```
 
 Run it live from a webcam (shadowboxing) or on fight footage with
-`examples/ufc_trainer.py` (single-person pose: on two-fighter footage it
-follows the most prominent fighter).
+`examples/ufc_trainer.py`. Footage runs multi-person: both fighters are
+detected (`src/pose_detection/multi_pose.py`, MediaPipe Tasks
+PoseLandmarker with `num_poses=2`) and held onto as RED and BLUE by
+hip-proximity tracking, each with independent detectors, counts, and pace.
+After a hard camera cut the RED/BLUE identities can swap — matching is by
+position, not appearance.
 
 ### Third-Person Instant Replay (`src/render/replay.py`)
 

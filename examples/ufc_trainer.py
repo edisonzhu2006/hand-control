@@ -372,6 +372,10 @@ def main():
                     help='skip to this timestamp (seconds, file mode only)')
     ap.add_argument('--max-secs', type=float,
                     help='stop after this many seconds of footage')
+    ap.add_argument('--fighters', type=int, choices=range(1, 5),
+                    help='people to track (default: 2 for video, 1 live)')
+    ap.add_argument('--model', default='full', choices=('lite', 'full', 'heavy'),
+                    help='PoseLandmarker variant (default: full)')
     args = ap.parse_args()
 
     live = args.video is None
@@ -387,16 +391,16 @@ def main():
         writer = cv2.VideoWriter(args.out, cv2.VideoWriter_fourcc(*'mp4v'),
                                  fps, (FRAME_W, FRAME_H))
 
-    pose_det = PoseDetector(confidence=0.5, model_complexity=1)
-    strikes = StrikeDetector()
-    stance = StanceTracker()
-    session = Session(0.0 if not live else time.time())
-    replay_buf = ReplayBuffer(REPLAY_SECS)
-    guard_down_since = None
+    n = args.fighters or (1 if live else 2)
+    pose_det = MultiPoseDetector(num_poses=n, model=args.model)
+    tracks = FighterTracks(n)
+    t0 = time.time() if live else args.start
+    fighters = [Fighter(name, color, t0) for name, color in CORNERS[:n]]
+    replay_buf = ReplayBuffer(REPLAY_SECS)   # records fighter slot 0
     notice = None               # (text, t_shown) transient hint
     frame_idx = 0
 
-    print('UFC Trainer - throw strikes at the camera. (r=reset, q/ESC=quit)')
+    print(f'UFC Trainer - tracking {n} fighter(s). (r=reset, q/ESC=quit)')
     try:
         while True:
             ret, frame = cap.read()
@@ -413,28 +417,26 @@ def main():
 
             # Detect on the raw frame: sides stay anatomical, which is what
             # jab-vs-cross needs. Only the display is mirrored.
-            results = pose_det.detect(frame)
-            body3d = pose_det.get_body3d(results)
+            persons = pose_det.detect(frame, now)
+            slots = tracks.assign(persons, now, FRAME_W)
 
-            replay_buf.add(body3d, now)
-            posture = stance.update(body3d)
-            for event in strikes.update(body3d, now, lead=posture['lead']):
-                session.add(event, now)
-                replay_buf.add_event(event)
-                print(f'[{int(now // 60):02d}:{now % 60:04.1f}] '
-                      f'{STRIKE_LABELS[event.type]:>11} ({event.side}, '
-                      f'{event.target})  {event.speed:.1f} m/s')
+            replay_buf.add(slots[0]['body3d'] if slots[0] else None, now)
+            for f, person in zip(fighters, slots):
+                for event in f.update(person, now):
+                    if f is fighters[0]:
+                        replay_buf.add_event(event)
+                    tag = f'[{f.name}] ' if n > 1 else ''
+                    print(f'[{int(now // 60):02d}:{now % 60:04.1f}] {tag}'
+                          f'{STRIKE_LABELS[event.type]:>11} ({event.side}, '
+                          f'{event.target})  {event.speed:.1f} m/s')
+                if person is not None:
+                    draw_skeleton(frame, person['px'], f.color,
+                                  name=f.name if n > 1 else None)
 
-            if posture['guard'] == 'down' and body3d is not None:
-                guard_down_since = guard_down_since or now
-            else:
-                guard_down_since = None
-
-            frame = pose_det.draw(frame, results)
             if live:
                 frame = cv2.flip(frame, 1)      # selfie view
-            frame = render_hud(frame, session, posture, guard_down_since, now)
-            if body3d is None and live:
+            frame = render_hud(frame, fighters, now, live)
+            if live and not any(f.visible for f in fighters):
                 _centered(frame, 'Step back so the camera sees your whole body',
                           FRAME_H - 60, 0.7, (0, 220, 255), 2)
 
@@ -451,7 +453,8 @@ def main():
                 if key in (ord('q'), 27):
                     break
                 if key == ord('r'):
-                    session.reset(now)
+                    for f in fighters:
+                        f.session.reset(now)
                 if key == ord('p'):
                     if not run_replay(replay_buf):
                         notice = ('Keep moving - recording a replay clip...',
@@ -463,8 +466,9 @@ def main():
             writer.release()
         cv2.destroyAllWindows()
         pose_det.close()
-        print('\n--- session ---')
-        print(session.summary())
+        for f in fighters:
+            print(f'\n--- {f.name} ---' if n > 1 else '\n--- session ---')
+            print(f.session.summary())
 
 
 if __name__ == '__main__':
