@@ -30,6 +30,8 @@ python examples/ufc_trainer.py --video fight.mp4 --out annotated.mp4  # on foota
 # Run tests
 python tests/test_kinematics.py
 python tests/test_gestures.py
+python tests/test_strikes.py
+python tests/test_replay.py
 ```
 
 ## Architecture
@@ -125,6 +127,18 @@ for event in detector.update(body3d, t, lead=posture['lead']):
 Run it live from a webcam (shadowboxing) or on fight footage with
 `examples/ufc_trainer.py` (single-person pose: on two-fighter footage it
 follows the most prominent fighter).
+
+### Third-Person Instant Replay (`src/render/replay.py`)
+
+Because the world landmarks are a true 3D skeleton, the trainer keeps a
+rolling recording of your pose and can re-render it from viewpoints the
+webcam never had. Press `p` in `ufc_trainer.py` to watch your last few
+seconds in slow motion from a virtual camera orbiting you — strike calls
+replay on a scrubbable timeline, and `a`/`d`/`w`/`s` steer the camera. The
+origin rides on your hips, so the replay shows body mechanics in place
+(footwork translation is factored out), and the view is deliberately
+un-mirrored: it's what you look like from outside, not what your mirror
+shows.
 
 ### Robotic Arm Interface
 

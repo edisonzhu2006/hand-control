@@ -10,13 +10,27 @@ Stance (orthodox/southpaw) and guard (high/half/down) show live, and the
 corner nags you to get your HANDS UP when the guard drops.
 
 Also runs on footage: --video path/to/clip.mp4, optionally headless with
---out annotated.mp4 (no window, full speed). MediaPipe Pose tracks one
-person, so on fight footage it follows the most prominent fighter in frame.
+--out annotated.mp4 (no window, full speed). On fight footage BOTH fighters
+are detected (MediaPipe multi-person PoseLandmarker) and held onto as RED
+and BLUE via hip-proximity tracking, each with their own strike counts,
+stance/guard reads, and pace.
+
+The last few seconds of your 3D pose are always being recorded, and 'p'
+drops into a third-person INSTANT REPLAY: the same skeleton re-rendered in
+slow motion from a virtual camera orbiting you — the view your webcam never
+had — with your strike calls replayed on a scrubbable timeline.
 
 Controls:
     throw strikes   - they get detected
+    p               - third-person instant replay of the last few seconds
     r               - reset the session stats
     q / ESC         - quit (prints a session summary)
+
+Replay controls:
+    a / d           - orbit the camera (takes over from auto-orbit)
+    w / s           - camera height, - / = zoom, o resume auto-orbit
+    space           - pause;  , / . skip 1s;  1 / 2 / 3 speed (0.25/0.5/1x)
+    p / q / ESC     - back to live
 """
 
 import argparse
@@ -29,7 +43,8 @@ import numpy as np
 
 sys.path.insert(0, '/Users/edison.zhu/hand-control')
 from src.combat import StrikeDetector, StanceTracker
-from src.pose_detection.detector import PoseDetector
+from src.pose_detection.multi_pose import MultiPoseDetector, FighterTracks
+from src.render.replay import ReplayBuffer, ReplayView
 
 FRAME_W, FRAME_H = 960, 540
 FLASH_SECS = 0.9            # how long a strike call stays on screen
@@ -37,6 +52,10 @@ COMBO_WINDOW = 2.5          # s from first to last strike of a combo
 COMBO_MAX_GAP = 1.2         # s between consecutive strikes of a combo
 GUARD_NAG_SECS = 2.0        # guard down this long -> HANDS UP!
 PACE_WINDOW = 60.0          # s window for strikes-per-minute
+REPLAY_SECS = 12.0          # rolling footage window behind the 'p' key
+REPLAY_SPEEDS = (0.25, 0.5, 1.0)
+ORBIT_DEG_PER_SEC = 14.0    # auto-orbit rate in replay
+REPLAY_BG = (28, 22, 18)
 
 # Longest patterns first so ONE-TWO doesn't shadow ONE-TWO-THREE.
 COMBOS = [
@@ -59,6 +78,17 @@ STRIKE_COLORS = {
 }
 GUARD_COLORS = {'high': (80, 230, 120), 'half': (60, 200, 255),
                 'down': (60, 60, 255)}
+CORNERS = [('RED', (60, 60, 235)), ('BLUE', (235, 160, 70)),
+           ('GREEN', (90, 220, 90)), ('GOLD', (60, 200, 230))]
+
+SKELETON_EDGES = [
+    ('l_shoulder', 'r_shoulder'), ('l_hip', 'r_hip'),
+    ('l_shoulder', 'l_hip'), ('r_shoulder', 'r_hip'),
+    ('l_shoulder', 'l_elbow'), ('l_elbow', 'l_wrist'),
+    ('r_shoulder', 'r_elbow'), ('r_elbow', 'r_wrist'),
+    ('l_hip', 'l_knee'), ('l_knee', 'l_ankle'),
+    ('r_hip', 'r_knee'), ('r_knee', 'r_ankle'),
+]
 
 
 def _outlined(frame, text, org, scale, color, thickness):
@@ -68,9 +98,15 @@ def _outlined(frame, text, org, scale, color, thickness):
                 color, thickness, cv2.LINE_AA)
 
 
-def _centered(frame, text, y, scale, color, thickness):
+def _text_w(text, scale, thickness):
     (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
-    _outlined(frame, text, ((frame.shape[1] - tw) // 2, y), scale, color, thickness)
+    return tw
+
+
+def _centered(frame, text, y, scale, color, thickness, x_center=None):
+    x_center = frame.shape[1] // 2 if x_center is None else x_center
+    _outlined(frame, text, (x_center - _text_w(text, scale, thickness) // 2, y),
+              scale, color, thickness)
 
 
 class Session:
@@ -133,49 +169,197 @@ class Session:
         return '\n'.join(lines)
 
 
-def render_hud(frame, session, posture, guard_down_since, now):
+class Fighter:
+    """One tracked person: their detectors, posture, and running stats."""
+
+    def __init__(self, name, color, now):
+        self.name = name
+        self.color = color
+        self.strikes = StrikeDetector()
+        self.stance = StanceTracker()
+        self.session = Session(now)
+        self.posture = {'stance': 'squared', 'lead': None, 'guard': 'down'}
+        self.guard_down_since = None
+        self.visible = False
+
+    def update(self, person, now):
+        """Feed this frame's tracked person (or None). Returns new events."""
+        if person is not None and person.get('jumped'):
+            # camera cut / identity swap: start the motion trackers clean
+            self.strikes.reset()
+            self.stance.reset()
+        body3d = person['body3d'] if person is not None else None
+        self.visible = body3d is not None
+        self.posture = self.stance.update(body3d)
+        events = self.strikes.update(body3d, now, lead=self.posture['lead'])
+        for event in events:
+            self.session.add(event, now)
+        if self.visible and self.posture['guard'] == 'down':
+            self.guard_down_since = self.guard_down_since or now
+        else:
+            self.guard_down_since = None
+        return events
+
+
+def draw_skeleton(frame, px, color, name=None):
+    """Skeleton in the fighter's corner color, optional name tag at the head."""
+    for a, b in SKELETON_EDGES:
+        cv2.line(frame, px[a], px[b], color, 2, cv2.LINE_AA)
+    for p in px.values():
+        cv2.circle(frame, p, 3, color, -1, cv2.LINE_AA)
+    cv2.circle(frame, px['nose'], 9, color, 2, cv2.LINE_AA)
+    if name:
+        x, y = px['nose']
+        _outlined(frame, name, (x - _text_w(name, 0.5, 2) // 2, y - 18),
+                  0.5, color, 2)
+
+
+def render_hud(frame, fighters, now, live):
+    """Per-fighter columns: RED left, BLUE right (solo keeps the old layout)."""
     h, w = frame.shape[:2]
+    solo = len(fighters) == 1
 
-    # stance + guard (top-left)
-    _outlined(frame, f'STANCE  {posture["stance"].upper()}', (16, 34), 0.7,
-              (255, 255, 255), 2)
-    _outlined(frame, f'GUARD   {posture["guard"].upper()}', (16, 64), 0.7,
-              GUARD_COLORS[posture['guard']], 2)
-    if guard_down_since is not None and now - guard_down_since > GUARD_NAG_SECS:
-        pulse = 0.5 + 0.5 * abs(np.sin(now * 4))
-        _centered(frame, 'HANDS UP!', 120, 1.3,
-                  (60, 60, int(150 + 105 * pulse)), 3)
+    for i, f in enumerate(fighters[:2]):
+        right = i == 1
+        s = f.session
 
-    # per-type counts (top-right)
-    y = 30
-    for kind, label in STRIKE_LABELS.items():
-        if session.counts[kind]:
-            text = f'{label} x{session.counts[kind]}'
-            (tw, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
-            _outlined(frame, text, (w - tw - 16, y), 0.6, STRIKE_COLORS[kind], 2)
-            y += 28
+        def put(text, y, scale, color, thickness=2):
+            x = w - 16 - _text_w(text, scale, thickness) if right else 16
+            _outlined(frame, text, (x, y), scale, color, thickness)
 
-    # strike call flashes (center)
-    session.flashes = [(e, t) for e, t in session.flashes if now - t < FLASH_SECS]
-    for i, (event, t) in enumerate(session.flashes[-3:]):
-        age = (now - t) / FLASH_SECS
-        scale = 1.6 - 0.4 * age
-        label = STRIKE_LABELS[event.type]
-        _centered(frame, f'{label}  {event.speed:.1f} m/s',
-                  h // 2 - 40 - i * 55, scale, STRIKE_COLORS[event.type], 4)
-        _centered(frame, f'{event.side} / {event.target}',
-                  h // 2 - 10 - i * 55, 0.6, (220, 220, 220), 2)
+        if not solo:
+            put(f.name, 30, 0.8, f.color, 2)
+        y = 34 if solo else 62
+        dim = (140, 140, 140)
+        put(f'STANCE  {f.posture["stance"].upper()}', y, 0.6,
+            (255, 255, 255) if f.visible else dim)
+        put(f'GUARD   {f.posture["guard"].upper()}', y + 26, 0.6,
+            GUARD_COLORS[f.posture['guard']] if f.visible else dim)
+        y += 58
+        for kind, label in STRIKE_LABELS.items():
+            if s.counts[kind]:
+                put(f'{label} x{s.counts[kind]}', y, 0.55, STRIKE_COLORS[kind])
+                y += 24
 
-    if session.combo_flash and now - session.combo_flash[1] < 1.4:
-        _centered(frame, session.combo_flash[0], h // 2 + 70, 1.4,
-                  (0, 220, 255), 4)
+        # strike call flashes in this fighter's half (center when solo)
+        x_center = w // 2 if solo else int(w * (0.27 + 0.46 * i))
+        s.flashes = [(e, t) for e, t in s.flashes if now - t < FLASH_SECS]
+        for k, (event, t) in enumerate(s.flashes[-3:]):
+            age = (now - t) / FLASH_SECS
+            scale = (1.6 if solo else 1.1) - 0.3 * age
+            _centered(frame, f'{STRIKE_LABELS[event.type]}  {event.speed:.1f} m/s',
+                      h // 2 - 40 - k * 50, scale, STRIKE_COLORS[event.type],
+                      3, x_center)
+            _centered(frame, f'{event.side} / {event.target}',
+                      h // 2 - 12 - k * 50, 0.55, (220, 220, 220), 2, x_center)
 
-    # totals + pace (bottom)
-    _outlined(frame, f'STRIKES {session.total()}', (16, h - 20), 0.8,
-              (255, 255, 255), 2)
-    _outlined(frame, f'{session.pace(now):.0f}/min', (w - 130, h - 20), 0.8,
-              (60, 200, 255), 2)
+        if s.combo_flash and now - s.combo_flash[1] < 1.4:
+            _centered(frame, s.combo_flash[0], h // 2 + 70,
+                      1.4 if solo else 1.0, (0, 220, 255), 3, x_center)
+
+        put(f'{s.total()} strikes  {s.pace(now):.0f}/min', h - 20, 0.65,
+            (255, 255, 255) if solo else f.color)
+
+    if solo and live:
+        f = fighters[0]
+        if (f.guard_down_since is not None
+                and now - f.guard_down_since > GUARD_NAG_SECS):
+            pulse = 0.5 + 0.5 * abs(np.sin(now * 4))
+            _centered(frame, 'HANDS UP!', 120, 1.3,
+                      (60, 60, int(150 + 105 * pulse)), 3)
     return frame
+
+
+def run_replay(buffer):
+    """Loop the buffered footage from an orbiting third-person camera.
+
+    Blocks until the player exits back to live. Returns False if the buffer
+    held too little footage to replay.
+    """
+    clip = buffer.make_clip()
+    if clip is None:
+        return False
+
+    view = ReplayView(FRAME_W, FRAME_H, ground_y=clip.ground_y)
+    speed_i = 1                 # start in 0.5x slow motion
+    auto_orbit = True
+    paused = False
+    rt = clip.t0
+    last = time.time()
+
+    while True:
+        now = time.time()
+        dt, last = now - last, now
+        speed = REPLAY_SPEEDS[speed_i]
+        if not paused:
+            rt += dt * speed
+            if rt > clip.t1 + 0.6:      # hold the final pose, then loop
+                rt = clip.t0
+            if auto_orbit:
+                view.orbit(d_az=ORBIT_DEG_PER_SEC * dt)
+
+        canvas = np.full((FRAME_H, FRAME_W, 3), REPLAY_BG, np.uint8)
+        pix = view.draw(canvas, clip.sample(rt))
+
+        # Strike calls fire at their recorded times, pinned to the limb.
+        for ev in clip.events:
+            age = rt - ev.t
+            if not 0.0 <= age < FLASH_SECS:
+                continue
+            limb = '_ankle' if ev.type in ('front_kick', 'roundhouse') \
+                else '_wrist'
+            x, y = np.round(pix[('l' if ev.side == 'left' else 'r')
+                                + limb]).astype(int)
+            _outlined(canvas, f'{STRIKE_LABELS[ev.type]}  {ev.speed:.1f} m/s',
+                      (x + 16, y - 14), 0.7, STRIKE_COLORS[ev.type], 2)
+
+        _centered(canvas, 'INSTANT REPLAY', 42, 1.0, (0, 220, 255), 3)
+        _centered(canvas, 'PAUSED' if paused else f'{speed:g}x', 74, 0.65,
+                  (220, 220, 220), 2)
+
+        # Timeline: playhead plus a tick per strike.
+        x0, x1, ty = 60, FRAME_W - 60, FRAME_H - 46
+        span = max(clip.duration, 1e-6)
+        cv2.line(canvas, (x0, ty), (x1, ty), (90, 90, 90), 3, cv2.LINE_AA)
+        for ev in clip.events:
+            ex = int(x0 + (x1 - x0) * (ev.t - clip.t0) / span)
+            cv2.line(canvas, (ex, ty - 7), (ex, ty + 7),
+                     STRIKE_COLORS[ev.type], 2, cv2.LINE_AA)
+        px_now = int(x0 + (x1 - x0) * (rt - clip.t0) / span)
+        cv2.line(canvas, (x0, ty), (px_now, ty), (0, 220, 255), 3, cv2.LINE_AA)
+        cv2.circle(canvas, (px_now, ty), 6, (0, 220, 255), -1, cv2.LINE_AA)
+        _centered(canvas, 'a/d orbit   w/s height   -/= zoom   space pause   '
+                          '1/2/3 speed   ,/. skip   o auto-orbit   p exit',
+                  FRAME_H - 16, 0.45, (170, 170, 170), 1)
+
+        cv2.imshow('UFC Trainer', canvas)
+        key = cv2.waitKey(15) & 0xFF
+        if key in (ord('p'), ord('q'), 27):
+            return True
+        if key == ord(' '):
+            paused = not paused
+        elif key == ord('a'):
+            auto_orbit = False
+            view.orbit(d_az=-9.0)
+        elif key == ord('d'):
+            auto_orbit = False
+            view.orbit(d_az=9.0)
+        elif key == ord('w'):
+            view.orbit(d_el=5.0)
+        elif key == ord('s'):
+            view.orbit(d_el=-5.0)
+        elif key == ord('-'):
+            view.orbit(d_dist=0.25)
+        elif key in (ord('='), ord('+')):
+            view.orbit(d_dist=-0.25)
+        elif key == ord('o'):
+            auto_orbit = True
+        elif key in (ord('1'), ord('2'), ord('3')):
+            speed_i = key - ord('1')
+        elif key == ord(','):
+            rt = max(clip.t0, rt - 1.0)
+        elif key == ord('.'):
+            rt = min(clip.t1, rt + 1.0)
 
 
 def main():
@@ -207,7 +391,9 @@ def main():
     strikes = StrikeDetector()
     stance = StanceTracker()
     session = Session(0.0 if not live else time.time())
+    replay_buf = ReplayBuffer(REPLAY_SECS)
     guard_down_since = None
+    notice = None               # (text, t_shown) transient hint
     frame_idx = 0
 
     print('UFC Trainer - throw strikes at the camera. (r=reset, q/ESC=quit)')
@@ -230,9 +416,11 @@ def main():
             results = pose_det.detect(frame)
             body3d = pose_det.get_body3d(results)
 
+            replay_buf.add(body3d, now)
             posture = stance.update(body3d)
             for event in strikes.update(body3d, now, lead=posture['lead']):
                 session.add(event, now)
+                replay_buf.add_event(event)
                 print(f'[{int(now // 60):02d}:{now % 60:04.1f}] '
                       f'{STRIKE_LABELS[event.type]:>11} ({event.side}, '
                       f'{event.target})  {event.speed:.1f} m/s')
@@ -253,12 +441,21 @@ def main():
             if writer is not None:
                 writer.write(frame)
             else:
+                _centered(frame, 'p = 3rd-person replay', FRAME_H - 44, 0.5,
+                          (170, 170, 170), 1)
+                if notice and now - notice[1] < 1.5:
+                    _centered(frame, notice[0], FRAME_H - 84, 0.7,
+                              (0, 220, 255), 2)
                 cv2.imshow('UFC Trainer', frame)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord('q'), 27):
                     break
                 if key == ord('r'):
                     session.reset(now)
+                if key == ord('p'):
+                    if not run_replay(replay_buf):
+                        notice = ('Keep moving - recording a replay clip...',
+                                  now)
 
     finally:
         cap.release()
