@@ -158,18 +158,21 @@ def test_double_jab():
 
 def test_overlap_jab_not_uppercut():
     """At full extension toward the camera the arm crosses the torso in the
-    image: depth collapses and the final elbow samples glitch bent. The
-    flight's max elbow angle plus the uppercut rise floor keep this a jab."""
+    image: the wrist's depth reading collapses (recorded rise exceeds the
+    recorded forward travel) and the elbow samples around lockout glitch to
+    a bent reading. The flight's max elbow angle must still call it a jab."""
+    def glitch_elbow(body, t):
+        if 0.72 < t <= 0.78:
+            body['l_elbow'] = np.array([0.24, -0.58, -0.20])
+
     events, _ = play([
         (0.6, {}),
-        (0.10, {'l_wrist': (0.12, -0.62, -0.26),
-                'l_elbow': (0.15, -0.54, -0.13)}),   # locks out mid-flight
-        (0.06, {'l_wrist': (0.10, -0.70, -0.32),     # depth reading collapsed
-                'l_elbow': (0.20, -0.62, -0.28)}),   # elbow glitch: reads bent
+        (0.16, {'l_wrist': (0.08, -0.72, -0.34),     # up-drifted, depth-damped
+                'l_elbow': (0.13, -0.60, -0.18)}),   # locks out approaching it
         (0.2, {}),
         (0.25, {'l_wrist': BASE['l_wrist'], 'l_elbow': BASE['l_elbow']}),
         (0.6, {}),
-    ])
+    ], mutate=glitch_elbow)
     assert [e.type for e in events] == ['jab'], \
         f'overlap jab produced {[(e.type, e.side) for e in events]}'
     print('✓ Overlap-glitched jab stays a jab (not uppercut)')
