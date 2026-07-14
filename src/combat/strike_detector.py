@@ -31,17 +31,20 @@ import numpy as np
 from ..utils.filters import OneEuroFilter
 from .stance import body_axes
 
-# Limb speed state machine (m/s).
-PUNCH_START_SPEED = 1.6
-PUNCH_END_SPEED = 0.9
+# Limb speed state machine (m/s). Punch thresholds are sized for the jab,
+# the fastest-to-finish and smallest punch: it moves almost purely along the
+# camera's depth axis (which MediaPipe's world z damps hardest) and is over
+# in ~150 ms, so its post-filter speed reads far below a cross's.
+PUNCH_START_SPEED = 1.2
+PUNCH_END_SPEED = 0.75
 KICK_START_SPEED = 1.8
 KICK_END_SPEED = 1.0
 
 # Gates a completed excursion must pass to count as a strike.
-MIN_PUNCH_SPEED = 2.0      # m/s peak wrist speed (measured post-filter, which
+MIN_PUNCH_SPEED = 1.6      # m/s peak wrist speed (measured post-filter, which
                            # sits ~40% under true hand speed on fast impulses)
-MIN_PUNCH_DISP = 0.15      # m total wrist travel
-MIN_REACH_GAIN = 0.08      # m gained from the body center (rejects retractions)
+MIN_PUNCH_DISP = 0.12      # m total wrist travel
+MIN_REACH_GAIN = 0.05      # m gained from the body center (rejects retractions)
 MIN_KICK_SPEED = 2.5       # m/s peak ankle speed
 MIN_KICK_LIFT = 0.30       # m the ankle must rise: kicks (even low kicks)
                            # clear this; explosive step-ins and the leg
@@ -58,7 +61,7 @@ GLITCH_SPEED = 12.0        # m/s: faster than humanly possible = tracking jump
 VIS_THRESHOLD = 0.5
 
 FILTER_MIN_CUTOFF = 1.5    # One Euro tuned responsive: a strike is a
-FILTER_BETA = 1.0          # 150-250 ms impulse that heavy smoothing erases
+FILTER_BETA = 1.5          # 150-250 ms impulse that heavy smoothing erases
 
 PUNCH_LIMBS = {'l_wrist': 'left', 'r_wrist': 'right'}
 KICK_LIMBS = {'l_ankle': 'left', 'r_ankle': 'right'}
@@ -127,7 +130,9 @@ class _LimbTracker:
             self.reset()
             self.prev = (t, pos.copy())
             return None
-        self.speed = 0.6 * inst + 0.4 * self.speed
+        # Weighted toward the instantaneous reading: a jab peaks for only
+        # 2-3 frames at 30 fps and a heavier EMA never sees it.
+        self.speed = 0.75 * inst + 0.25 * self.speed
 
         if not self.active:
             if self.speed >= self.start_speed and t >= self.cooldown_until:
@@ -145,7 +150,6 @@ class _LimbTracker:
 
         if self.speed < self.end_speed or t - self.start_t > MAX_STRIKE_SECS:
             self.active = False
-            self.cooldown_until = t + COOLDOWN_SECS
             return {
                 'start_pos': self.start_pos,
                 'start_ext': self.start_ext,
@@ -157,6 +161,11 @@ class _LimbTracker:
                 't': t,
             }
         return None
+
+    def arm_cooldown(self, t):
+        """Block re-activation briefly; called only for emitted strikes, so a
+        rejected retraction can't eat the next jab of a double-up."""
+        self.cooldown_until = t + COOLDOWN_SECS
 
 
 class StrikeDetector:
@@ -210,12 +219,14 @@ class StrikeDetector:
             if done is not None:
                 ev = self._classify_punch(done, side, lead)
                 if ev is not None:
+                    self.trackers[limb].arm_cooldown(done['t'])
                     events.append(ev)
         for limb, side in KICK_LIMBS.items():
             done = self._update_kick_limb(limb, side, pts, t)
             if done is not None:
                 ev = self._classify_kick(done, side)
                 if ev is not None:
+                    self.trackers[limb].arm_cooldown(done['t'])
                     events.append(ev)
         return events
 

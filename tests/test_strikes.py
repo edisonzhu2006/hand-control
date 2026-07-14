@@ -116,6 +116,41 @@ def test_jab():
     print('✓ Jab detected (single event, retraction ignored)')
 
 
+def test_short_jab():
+    """A snappy range-finder jab: ~150 ms, small travel, almost all of it
+    along the depth axis (which MediaPipe damps) — must still register."""
+    events, _ = play([
+        (0.6, {}),
+        (0.15, {'l_wrist': (0.08, -0.50, -0.52),
+                'l_elbow': (0.11, -0.47, -0.30)}),
+        (0.2, {}),
+        (0.25, {'l_wrist': BASE['l_wrist'], 'l_elbow': BASE['l_elbow']}),
+        (0.6, {}),
+    ])
+    assert [(e.type, e.side) for e in events] == [('jab', 'left')], \
+        f'short jab produced {[(e.type, e.side) for e in events]}'
+    print('✓ Short depth-axis jab detected')
+
+
+def test_double_jab():
+    """Two jabs at boxing cadence: the first jab's cooldown must not eat
+    the second, and the retraction between them must not arm a new one."""
+    ext = {'l_wrist': (0.05, -0.50, -0.70), 'l_elbow': (0.10, -0.48, -0.42)}
+    guard = {'l_wrist': BASE['l_wrist'], 'l_elbow': BASE['l_elbow']}
+    events, _ = play([
+        (0.6, {}),
+        (0.16, ext),
+        (0.22, guard),
+        (0.16, ext),
+        (0.2, {}),
+        (0.3, guard),
+        (0.6, {}),
+    ])
+    assert [e.type for e in events] == ['jab', 'jab'], \
+        f'double jab produced {[(e.type, e.side) for e in events]}'
+    print('✓ Double jab yields two events')
+
+
 def test_cross():
     events, _ = play(punch_motion(
         'r_wrist', 'r_elbow', (0.0, -0.50, -0.80), (-0.08, -0.48, -0.48)))
@@ -230,6 +265,8 @@ if __name__ == '__main__':
     test_no_pose_is_safe()
     test_slow_reach_is_not_a_strike()
     test_jab()
+    test_short_jab()
+    test_double_jab()
     test_cross()
     test_hook()
     test_uppercut()
