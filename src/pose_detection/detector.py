@@ -127,6 +127,30 @@ class PoseDetector:
             body[name + '_vis'] = float(lm.visibility)
         return body
 
+    def get_body3d(self, results):
+        """Extract the BODY joints as 3D world coordinates in meters.
+
+        Uses MediaPipe's world landmarks: origin at the hip midpoint, x right,
+        y down, z increasing away from the camera (so motion toward the camera
+        is negative z). Keys are anatomical sides (l_ = the person's left),
+        regardless of any display mirroring — callers that care about lead vs
+        rear hand want anatomy, not screen side.
+
+        Returns:
+            A dict mapping each BODY key to an (x, y, z) array in meters plus
+            a '<key>_vis' visibility score, or None if no pose is detected.
+        """
+        if not results.pose_world_landmarks:
+            return None
+
+        lms = results.pose_world_landmarks.landmark
+        body = {}
+        for name, idx in self.BODY.items():
+            lm = lms[idx]
+            body[name] = np.array([lm.x, lm.y, lm.z], dtype=float)
+            body[name + '_vis'] = float(lm.visibility)
+        return body
+
     def draw(self, frame, results):
         """Draw the full pose skeleton on the frame."""
         if results.pose_landmarks:

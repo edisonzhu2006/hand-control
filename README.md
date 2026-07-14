@@ -24,6 +24,8 @@ python examples/detect_hand.py          # Hand detection & tracking
 python examples/screen_control.py       # Hand → mouse control
 python examples/demo_gestures.py        # Gesture recognition
 python examples/demo_arm_control.py     # Hand → arm control
+python examples/ufc_trainer.py          # Strike & stance detection (webcam)
+python examples/ufc_trainer.py --video fight.mp4 --out annotated.mp4  # on footage
 
 # Run tests
 python tests/test_kinematics.py
@@ -96,6 +98,33 @@ recognizer.train_gesture('custom_gesture', samples)
 trajectory = [detector.get_hand_landmarks(...) for _ in range(10)]
 matches = recognizer.recognize_temporal(trajectory)
 ```
+
+### Combat / Strike Detection (`src/combat/`)
+
+UFC-style strike and stance detection from MediaPipe's 3D world landmarks
+(meters, hip-centered), so punch speeds are physical m/s and thresholds hold
+at any camera distance:
+
+- **Strikes** — jab, cross, hook, uppercut, front kick, roundhouse; each
+  event carries peak limb speed, reach, and target height (head/body/legs)
+- **Classification** — per-limb speed-gated excursions; elbow angle separates
+  straights from arcing punches; directions project onto the fighter's own
+  torso axes, so detection works facing the camera or side-on
+- **Stance & guard** — orthodox/southpaw/squared, lead hand, guard
+  high/half/down, majority-voted over recent frames
+- **Retraction rejection** — a strike's return path gains no reach from the
+  body center and is ignored, so nothing double-counts
+
+```python
+detector = StrikeDetector()
+posture = stance_tracker.update(body3d)
+for event in detector.update(body3d, t, lead=posture['lead']):
+    print(event.type, event.side, event.target, f'{event.speed:.1f} m/s')
+```
+
+Run it live from a webcam (shadowboxing) or on fight footage with
+`examples/ufc_trainer.py` (single-person pose: on two-fighter footage it
+follows the most prominent fighter).
 
 ### Robotic Arm Interface
 
