@@ -18,6 +18,7 @@ env/
 data/gestures/*.pkl
 data/models/*.pth
 data/models/*.onnx
+data/models/*.pt
 
 # Logs & outputs
 logs/

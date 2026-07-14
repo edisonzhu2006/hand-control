@@ -125,12 +125,15 @@ for event in detector.update(body3d, t, lead=posture['lead']):
 ```
 
 Run it live from a webcam (shadowboxing) or on fight footage with
-`examples/ufc_trainer.py`. Footage runs multi-person: both fighters are
-detected (`src/pose_detection/multi_pose.py`, MediaPipe Tasks
-PoseLandmarker with `num_poses=2`) and held onto as RED and BLUE by
-hip-proximity tracking, each with independent detectors, counts, and pace.
-After a hard camera cut the RED/BLUE identities can swap — matching is by
-position, not appearance.
+`examples/ufc_trainer.py`. Footage defaults to the top-down engine
+(`src/pose_detection/topdown.py`): YOLO detects and ByteTrack-follows every
+person, then MediaPipe pose runs on each fighter's crop — a clean
+single-person problem — keeping the 3D world landmarks the strike pipeline
+needs. RED/BLUE identity rides on the YOLO track ID, verified every frame
+against a trunk-color histogram: a slot never learns a mismatched person's
+colors and unbinds after ~0.4 s of wrong colors, preferring to sit empty
+over mis-attributing strikes (`--engine mediapipe` falls back to the
+single-pass multi-person detector in `multi_pose.py`).
 
 ### Third-Person Instant Replay (`src/render/replay.py`)
 

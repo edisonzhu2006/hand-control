@@ -376,6 +376,10 @@ def main():
                     help='people to track (default: 2 for video, 1 live)')
     ap.add_argument('--model', default='full', choices=('lite', 'full', 'heavy'),
                     help='PoseLandmarker variant (default: full)')
+    ap.add_argument('--engine', choices=('topdown', 'mediapipe'),
+                    help='topdown = YOLO person tracking + pose on each '
+                         "fighter's crop (default for video); mediapipe = "
+                         'one multi-person pose pass (default live)')
     args = ap.parse_args()
 
     live = args.video is None
@@ -392,8 +396,17 @@ def main():
                                  fps, (FRAME_W, FRAME_H))
 
     n = args.fighters or (1 if live else 2)
-    pose_det = MultiPoseDetector(num_poses=n, model=args.model)
-    tracks = FighterTracks(n)
+    engine = args.engine or ('mediapipe' if live else 'topdown')
+    if engine == 'topdown':
+        from src.pose_detection.topdown import TopDownDetector
+        pose_det = TopDownDetector(num_slots=n, model=args.model)
+        get_slots = pose_det.track_fighters
+    else:
+        pose_det = MultiPoseDetector(num_poses=n, model=args.model)
+        tracks = FighterTracks(n)
+
+        def get_slots(frame, now):
+            return tracks.assign(pose_det.detect(frame, now), now, FRAME_W)
     t0 = time.time() if live else args.start
     fighters = [Fighter(name, color, t0) for name, color in CORNERS[:n]]
     replay_buf = ReplayBuffer(REPLAY_SECS)   # records fighter slot 0
@@ -417,8 +430,7 @@ def main():
 
             # Detect on the raw frame: sides stay anatomical, which is what
             # jab-vs-cross needs. Only the display is mirrored.
-            persons = pose_det.detect(frame, now)
-            slots = tracks.assign(persons, now, FRAME_W)
+            slots = get_slots(frame, now)
 
             replay_buf.add(slots[0]['body3d'] if slots[0] else None, now)
             for f, person in zip(fighters, slots):
