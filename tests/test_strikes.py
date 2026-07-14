@@ -38,7 +38,7 @@ def make_body(positions):
     return body
 
 
-def play(segments, rotate=None):
+def play(segments, rotate=None, mutate=None):
     """Run a motion through a fresh detector and return the emitted events.
 
     Args:
@@ -47,6 +47,8 @@ def play(segments, rotate=None):
             (cosine ease, strike-like bell speed profile); other joints hold.
         rotate: Optional (x, y, z) -> (x, y, z) map applied to every point,
             to re-orient the whole fighter.
+        mutate: Optional (body, t) hook run on each frame's body dict before
+            the detector sees it (e.g. to drop a joint's visibility).
 
     Returns:
         (events, detector)
@@ -68,7 +70,10 @@ def play(segments, rotate=None):
             pose = {k: v for k, v in current.items()}
             if rotate is not None:
                 pose = {k: np.array(rotate(*v), float) for k, v in pose.items()}
-            events.extend(det.update(make_body(pose), t, lead='left'))
+            body = make_body(pose)
+            if mutate is not None:
+                mutate(body, t)
+            events.extend(det.update(body, t, lead='left'))
     return events, det
 
 
@@ -149,6 +154,36 @@ def test_double_jab():
     assert [e.type for e in events] == ['jab', 'jab'], \
         f'double jab produced {[(e.type, e.side) for e in events]}'
     print('✓ Double jab yields two events')
+
+
+def test_overlap_jab_not_uppercut():
+    """At full extension toward the camera the arm crosses the torso in the
+    image: depth collapses and the final elbow samples glitch bent. The
+    flight's max elbow angle plus the uppercut rise floor keep this a jab."""
+    events, _ = play([
+        (0.6, {}),
+        (0.10, {'l_wrist': (0.12, -0.62, -0.26),
+                'l_elbow': (0.15, -0.54, -0.13)}),   # locks out mid-flight
+        (0.06, {'l_wrist': (0.10, -0.70, -0.32),     # depth reading collapsed
+                'l_elbow': (0.20, -0.62, -0.28)}),   # elbow glitch: reads bent
+        (0.2, {}),
+        (0.25, {'l_wrist': BASE['l_wrist'], 'l_elbow': BASE['l_elbow']}),
+        (0.6, {}),
+    ])
+    assert [e.type for e in events] == ['jab'], \
+        f'overlap jab produced {[(e.type, e.side) for e in events]}'
+    print('✓ Overlap-glitched jab stays a jab (not uppercut)')
+
+
+def test_jab_survives_elbow_dropout():
+    """The elbow flickers below the visibility gate exactly while the arm
+    overlaps the torso; the wrist excursion must survive it, not reset."""
+    def hide_elbow(body, t):
+        if 0.62 < t < 0.72:
+            body['l_elbow_vis'] = 0.0
+    events, _ = play(JAB, mutate=hide_elbow)
+    only_event(events, 'jab', 'left')
+    print('✓ Jab detected through an elbow visibility dropout')
 
 
 def test_cross():
@@ -267,6 +302,8 @@ if __name__ == '__main__':
     test_jab()
     test_short_jab()
     test_double_jab()
+    test_overlap_jab_not_uppercut()
+    test_jab_survives_elbow_dropout()
     test_cross()
     test_hook()
     test_uppercut()
