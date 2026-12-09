@@ -1,329 +1,117 @@
-# Hand Control
+# hand-control
 
-Complete hand gesture recognition and robotic arm control system. From webcam input to physical arm manipulation, with intuitive gesture-based interfaces.
+![Python](https://img.shields.io/badge/python-3-blue)
+![MediaPipe](https://img.shields.io/badge/MediaPipe-0.10-0097A7)
+![OpenCV](https://img.shields.io/badge/OpenCV-4.8-5C3EE8)
 
-## Vision
-
-Build a comprehensive system for human-computer and human-robot interaction through natural hand gestures, progressing from screen control to precise robotic arm manipulation.
+Control a mouse cursor and a simulated robot arm with your hands, using only a
+webcam. MediaPipe tracks your hand (and, for the arm demos, your whole arm);
+the code turns that into cursor moves and clicks, named gestures, or joint
+angles for a 2D robot arm with a gripper. It ends in a small pick-and-place
+game where you puppet the arm with your own arm and drop blocks into a bin.
 
 ## Features
 
-✅ **Stage 1: Hand Detection & Tracking** — Real-time pose estimation with trajectory history, velocity/acceleration calculation, stability detection
-✅ **Stage 2: Screen Control** — Gesture-based mouse control with pinch, point, swipe, and two-finger operations
-✅ **Stage 3: Gesture Recognition** — Template-based gesture matching (static and temporal), built-in gestures, custom training
-✅ **Stage 4: Robotic Arm Interface** — 3-DOF and 6-DOF arm kinematics, forward/inverse kinematics, hand-to-arm mapping, trajectory planning
+- **Hand tracking.** 21 MediaPipe landmarks per hand, up to two hands, with
+  per-hand velocity, acceleration, jitter and a stability score kept over a
+  short history.
+- **Screen control.** Hand position moves the cursor with smoothing, and a
+  thumb-index pinch clicks. The controller also has swipe detection and drag.
+- **Gesture recognition.** Static gestures (thumbs up, thumbs down, OK, peace,
+  fist, open palm) classified from which fingers are extended and where the
+  thumb points. Custom gestures can be trained from recorded samples, and
+  multi-frame gestures are matched with dynamic time warping.
+- **Arm kinematics.** Denavit-Hartenberg arms loaded from JSON (a 3-DOF planar
+  arm and a 6-DOF industrial arm are included), with forward kinematics, a
+  numerical inverse-kinematics solver, the Jacobian and joint limits.
+- **Arm puppeting.** MediaPipe Pose maps your shoulder, elbow and wrist onto
+  the robot's joints, your finger direction aims the claw, and a pinch closes
+  the gripper. A One Euro filter smooths the joints.
 
-## Quick Start
+## Quick start
 
 ```bash
-# Install dependencies
+python3 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
 
-# Run examples
-python examples/detect_hand.py          # Hand detection & tracking
-python examples/screen_control.py       # Hand → mouse control
-python examples/demo_gestures.py        # Gesture recognition
-python examples/demo_arm_control.py     # Hand → arm control
-
-# Run tests
-python tests/test_kinematics.py
-python tests/test_gestures.py
+python examples/pick_place_game.py
 ```
 
-## Architecture
+All examples read webcam 0 and open an OpenCV window; press `q` to quit. On
+macOS, allow camera access for your terminal (and accessibility access for
+the screen control demo).
 
-### Hand Detection Module (`src/hand_detection/detector.py`)
+## Usage
 
-Real-time hand pose estimation using MediaPipe with advanced tracking:
+### Examples
 
-- **21-point hand landmarks** — Fingertips, finger bases, palm
-- **Multi-hand support** — Track up to 2 hands independently
-- **Motion metrics** — Velocity, acceleration, jitter, stability scoring
-- **Gesture state machine** — Foundation for temporal gesture recognition
-- **Trajectory history** — Configurable frame buffer for historical analysis
+| command | what it does | keys |
+|---|---|---|
+| `python examples/detect_hand.py` | landmarks, handedness and pinch distance | `q` |
+| `python examples/screen_control.py` | hand moves the mouse, pinch clicks | `q` |
+| `python examples/demo_gestures.py` | live gesture names with confidence | `q` |
+| `python examples/demo_arm_control.py` | hand position drives a 3-DOF arm's end effector | `e` toggle tracking, `r` reset, `q` |
+| `python examples/virtual_arm_poc.py` | palm drives a 2D arm by Jacobian servoing, pinch closes the gripper | `r` home pose, `q` |
+| `python examples/arm_puppet_poc.py` | your arm puppets the robot arm, fingers aim the claw | `q` |
+| `python examples/pick_place_game.py` | puppet the arm to grab blocks and drop them in the bin | `n` extra block, `q` |
 
-**Key Methods:**
+For the arm-puppet demos, stand back so the camera sees your shoulder, elbow,
+wrist and hand.
+
+### Tests
+
+```bash
+python tests/test_kinematics.py   # forward and inverse kinematics, Jacobian, joint limits, config loading
+python tests/test_gestures.py     # gesture recognizer, training, temporal matching
+```
+
+### Library
+
 ```python
+import numpy as np
+from src.hand_detection.detector import HandDetector
+from src.gestures.recognizer import GestureRecognizer
+from src.arm.kinematics import Kinematics
+from src.arm.arm_controller import ArmController, ControlMode
+
 detector = HandDetector(max_hands=2, confidence=0.6, history_frames=30)
 results, h, w, c = detector.detect(frame)
 hands = detector.get_hand_landmarks(results, h, w)
-pinch_distance = detector.get_pinch_distance(hand_data)
-velocity = detector.get_hand_velocity(hand_id)
-stability = detector.get_stability_score(hand_id)
-```
+pinch = detector.get_pinch_distance(hands[0])
 
-### Screen Control Module (`src/control/screen_control.py`)
-
-Gesture-based mouse and system control with state management:
-
-- **Point gesture** — Index finger extended → cursor control
-- **Pinch gesture** — Thumb + index close → click action
-- **Palm open** — All fingers extended → drag mode
-- **Swipe gestures** — Left/right/up/down detection
-- **Two-finger pinch** — Scroll wheel control
-- **Gesture recording** — Save gesture sequences for training
-
-**Gesture State Machine:**
-- IDLE → POINTING → moving cursor
-- POINTING → PINCHING → click
-- PINCHING → IDLE → release
-- POINTING → SWIPING → directional action
-
-### Gesture Recognition Engine (`src/gestures/recognizer.py`)
-
-Template-based gesture recognition with static and temporal support:
-
-- **Built-in gestures** — Thumbs up/down, OK sign, peace, rock, fist, palm, pointing, victory
-- **Custom gestures** — Train from recorded samples using averaging
-- **Distance metrics** — Euclidean distance for static poses, DTW for temporal sequences
-- **Confidence scoring** — 0-1 score indicating recognition confidence
-- **Dynamic gestures** — Multi-frame temporal sequences with temporal alignment
-
-**Example Usage:**
-```python
 recognizer = GestureRecognizer()
+for match in recognizer.recognize(hands[0], top_k=3):
+    print(match.gesture_name, match.confidence)
 
-# Static gesture recognition
-matches = recognizer.recognize(hand_data, top_k=3)
-for match in matches:
-    print(f"{match.gesture_name}: {match.confidence:.2f}")
+kin = Kinematics.from_config('data/arm_configs/3dof_arm.json')
+pose = kin.forward_kinematics(np.array([0, 0.5, -0.5]))
+target = np.eye(4)
+target[:3, 3] = [300, 100, 0]
+joints, ok = kin.inverse_kinematics(target)
 
-# Train custom gesture
-samples = [record_gesture() for _ in range(5)]
-recognizer.train_gesture('custom_gesture', samples)
-
-# Temporal gesture recognition
-trajectory = [detector.get_hand_landmarks(...) for _ in range(10)]
-matches = recognizer.recognize_temporal(trajectory)
+arm = ArmController(kin, control_mode=ControlMode.POSITION)
+arm.enable_hand_tracking(hand_origin=np.array([0, 0, 500]))
+arm.set_hand_target_position(hands[0], w, h)
+arm.step_simulation(dt=0.01)
 ```
 
-### Robotic Arm Interface
+Lengths in the arm configs are in millimetres and angles in radians. Hand
+landmarks come in normalized (0 to 1) and pixel coordinates; landmark 0 is the
+wrist, 4 the thumb tip and 8 the index tip.
 
-#### Kinematics (`src/arm/kinematics.py`)
+## Layout
 
-Forward and inverse kinematics solvers for robotic arms:
-
-- **Denavit-Hartenberg (DH) parameterization** — Standard arm representation
-- **Forward kinematics** — Joint angles → end effector pose
-- **Inverse kinematics** — End effector pose → joint angles (numerical solver)
-- **Jacobian computation** — Velocity transformation
-- **Joint limits** — Automatic enforcement of angular/position limits
-- **Configurable DOF** — Support 3-DOF, 6-DOF, or custom arms
-
-**Example:**
-```python
-kinematics = Kinematics.from_config('data/arm_configs/3dof_arm.json')
-
-# Forward kinematics
-pose = kinematics.forward_kinematics(np.array([0, 0.5, -0.5]))
-end_effector = pose[:3, 3]  # 3D position
-
-# Inverse kinematics
-target_pose = np.eye(4)
-target_pose[:3, 3] = [300, 100, 500]  # Target position (mm)
-joints, success = kinematics.inverse_kinematics(target_pose)
-```
-
-#### Arm Controller (`src/arm/arm_controller.py`)
-
-High-level arm control with hand mapping and trajectory generation:
-
-- **Hand-to-arm mapping** — Project hand position to arm workspace
-- **Position control mode** — Direct end effector positioning
-- **Velocity control mode** — Continuous velocity-based motion
-- **Workspace management** — Define reachable boundaries
-- **Trajectory generation** — Smooth motion with acceleration limits
-- **State management** — Save/load arm configuration
-
-**Example:**
-```python
-controller = ArmController(kinematics, mode=ControlMode.POSITION)
-controller.enable_hand_tracking(hand_origin=[0, 0, 500])
-
-# Each frame:
-controller.set_hand_target_position(hand_data, frame_w, frame_h)
-controller.step_simulation(dt=0.01)
-current_joints = controller.current_joints
-```
-
-## Project Structure
-
-```
-hand-control/
-├── src/
-│   ├── hand_detection/
-│   │   ├── detector.py          # HandDetector class
-│   │   └── __init__.py
-│   ├── gestures/
-│   │   ├── recognizer.py        # GestureRecognizer class
-│   │   └── __init__.py
-│   ├── control/
-│   │   ├── screen_control.py    # ScreenController class
-│   │   └── __init__.py
-│   ├── arm/
-│   │   ├── kinematics.py        # Kinematics solver
-│   │   ├── arm_controller.py    # ArmController class
-│   │   └── __init__.py
-│   └── utils/
-│       └── __init__.py
-├── data/
-│   ├── arm_configs/
-│   │   ├── 3dof_arm.json        # 3-DOF arm DH parameters
-│   │   └── 6dof_arm.json        # 6-DOF industrial arm
-│   ├── gestures/                # Training data (populated by user)
-│   └── models/                  # Trained gesture models
-├── config/
-│   └── control_config.json      # System configuration
-├── tests/
-│   ├── test_kinematics.py       # Kinematics unit tests
-│   └── test_gestures.py         # Gesture recognition tests
-├── examples/
-│   ├── detect_hand.py           # Hand detection demo
-│   ├── screen_control.py        # Screen control demo
-│   ├── demo_gestures.py         # Gesture recognition demo
-│   └── demo_arm_control.py      # Arm control demo
-├── docs/
-│   └── DEVELOPMENT.md           # Developer guide
-└── README.md
-```
-
-## Configuration
-
-All system parameters are configurable via `config/control_config.json`:
-
-```json
-{
-  "camera": {"index": 0, "width": 1280, "height": 720, "fps": 30},
-  "hand_detection": {"max_hands": 2, "confidence_threshold": 0.6},
-  "screen_control": {"smoothing_factor": 0.7, "pinch_distance_threshold": 30},
-  "gesture_recognition": {"confidence_threshold": 0.7},
-  "arm_control": {
-    "control_mode": "position",
-    "workspace": {"min_x": -500, "max_x": 500, ...}
-  }
-}
-```
-
-## Gesture Library
-
-### Built-in Static Gestures
-- **thumbs_up** — Thumb extended upward
-- **thumbs_down** — Thumb extended downward
-- **ok_sign** — Thumb + index form circle
-- **peace** — Index + middle extended
-- **rock** — Index + pinky extended
-- **fist** — Closed hand
-- **open_palm** — All fingers extended
-- **pointing** — Index finger extended
-
-### Built-in Screen Control Gestures
-- **point** — Move cursor
-- **pinch** — Click
-- **palm_open** — Drag mode
-- **swipe_left/right/up/down** — Scroll/navigate
-- **two_finger_pinch** — Scroll wheel
-
-## Arm Configurations
-
-### 3-DOF Planar Arm
-- Configuration: Shoulder, elbow, wrist
-- Workspace: XY plane, 500mm reach
-- Use case: Desktop manipulation, basic tasks
-- File: `data/arm_configs/3dof_arm.json`
-
-### 6-DOF Industrial Arm
-- Configuration: ±310mm base, 6 revolute joints
-- Workspace: 1.9m reach, full 3D positioning + orientation
-- Use case: Precision manipulation, complex tasks
-- File: `data/arm_configs/6dof_arm.json`
-
-## Dependencies
-
-```
-opencv-python>=4.8.0      # Video capture and processing
-mediapipe>=0.10.0         # Hand pose estimation
-numpy>=1.24.0             # Numerical computing
-scipy>=1.11.0             # Scientific computing
-pyautogui>=0.9.53         # Screen control (macOS/Linux)
-```
-
-## Examples
-
-### 1. Real-time Hand Detection
-```bash
-python examples/detect_hand.py
-# Shows: Hand landmarks, confidence scores, motion metrics
-```
-
-### 2. Hand-to-Mouse Control
-```bash
-python examples/screen_control.py
-# Controls: Point gesture → move mouse, Pinch → click
-```
-
-### 3. Gesture Recognition
-```bash
-python examples/demo_gestures.py
-# Shows: Real-time gesture matching with confidence scores
-```
-
-### 4. Hand-Controlled Robotic Arm
-```bash
-python examples/demo_arm_control.py
-# Controls: Hand position → 3-DOF arm end effector
-```
-
-## Testing
-
-Run the test suite to verify all components:
-
-```bash
-# Kinematics tests (forward/inverse, Jacobian, limits)
-python tests/test_kinematics.py
-
-# Gesture recognition tests (matching, training, temporal)
-python tests/test_gestures.py
-```
-
-## Development
-
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for:
-- Setup instructions
-- Architecture details
-- Coordinate systems and conventions
-- Troubleshooting guide
-- Contributing guidelines
-
-## Performance
-
-Typical performance on modern hardware:
-
-- **Hand detection:** 30 FPS @ 1280×720 (M-series Mac)
-- **Gesture recognition:** <50ms per frame
-- **Inverse kinematics:** 20-100ms (depends on convergence)
-- **Arm simulation:** Real-time (limited by display refresh)
-
-## Future Extensions
-
-- [ ] Real hardware integration (serial/Ethernet arm interface)
-- [ ] Force feedback and haptics
-- [ ] Multi-modal sensors (depth, IMU)
-- [ ] Advanced gesture learning (neural networks)
-- [ ] Grasp planning and object manipulation
-- [ ] Collaborative robot safety
-
-## License
-
-MIT License - See LICENSE file
-
-## Contributing
-
-Contributions welcome! Please:
-1. Follow the code style (PEP 8)
-2. Add tests for new features
-3. Update documentation
-4. Submit pull requests
-
----
-
-**Ready to control the world with your hands! 🤖**
+| path | what |
+|---|---|
+| [`src/hand_detection/`](src/hand_detection/) | `HandDetector`: MediaPipe Hands plus motion tracking |
+| [`src/pose_detection/`](src/pose_detection/) | `PoseDetector` and the arm-to-joint-angle mapping |
+| [`src/gestures/`](src/gestures/) | `GestureRecognizer`: static rules, trained templates, DTW |
+| [`src/control/`](src/control/) | `ScreenController`: cursor, click, drag, swipe |
+| [`src/arm/`](src/arm/) | DH kinematics, `ArmController`, 2D arm renderer |
+| [`src/utils/`](src/utils/) | One Euro filter |
+| [`data/arm_configs/`](data/arm_configs/) | 3-DOF planar and 6-DOF industrial arm definitions |
+| [`config/`](config/) | reference settings for camera, tracking and control |
+| [`examples/`](examples/) | the runnable demos above |
+| [`tests/`](tests/) | kinematics and gesture tests |
+| [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | setup, coordinate systems and troubleshooting |
