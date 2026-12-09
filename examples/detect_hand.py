@@ -2,9 +2,11 @@
 """Simple hand detection demo from webcam."""
 
 import sys
+from pathlib import Path
 import cv2
 
-sys.path.insert(0, '/Users/edison.zhu/hand-control')
+ROOT = str(Path(__file__).resolve().parents[1])
+sys.path.insert(0, ROOT)
 from src.hand_detection.detector import HandDetector
 
 

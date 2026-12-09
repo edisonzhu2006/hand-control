@@ -17,12 +17,14 @@ Controls:
 """
 
 import sys
+from pathlib import Path
 import time
 
 import cv2
 import numpy as np
 
-sys.path.insert(0, '/Users/edison.zhu/hand-control')
+ROOT = str(Path(__file__).resolve().parents[1])
+sys.path.insert(0, ROOT)
 from src.pose_detection.detector import PoseDetector
 from src.pose_detection.arm_mapping import (
     arm_to_joints, grip_openness, hand_grip_openness, match_hand_to_wrist)
@@ -31,7 +33,7 @@ from src.arm.kinematics import Kinematics
 from src.arm.visualizer import ArmVisualizer2D
 from src.utils.filters import OneEuroFilter
 
-ARM_CONFIG = '/Users/edison.zhu/hand-control/data/arm_configs/3dof_arm.json'
+ARM_CONFIG = ROOT + '/data/arm_configs/3dof_arm.json'
 PANEL_H = 480
 SIM_W = 480
 WRIST_GAIN = 2.0

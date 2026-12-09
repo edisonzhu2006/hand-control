@@ -3,9 +3,11 @@ Tests for gesture recognition engine.
 """
 
 import sys
+from pathlib import Path
 import numpy as np
 
-sys.path.insert(0, '/Users/edison.zhu/hand-control')
+ROOT = str(Path(__file__).resolve().parents[1])
+sys.path.insert(0, ROOT)
 
 from src.gestures.recognizer import GestureRecognizer, GestureTemplate
 
