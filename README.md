@@ -1,121 +1,63 @@
 # Hand Control
 
-Complete hand gesture recognition and robotic arm control system. From webcam input to physical arm manipulation, with intuitive gesture-based interfaces.
+Turn a webcam into a controller. One tracking stack (MediaPipe hands, pose, and face), several things built on top of it: a gesture-driven mouse, pose-driven games, hand-puppeted robot arms, and a UFC trainer that calls your strikes live or analyzes real fight footage with both fighters tracked.
 
-## Vision
+## Demos
 
-Build a comprehensive system for human-computer and human-robot interaction through natural hand gestures, progressing from screen control to precise robotic arm manipulation.
+Everything runnable lives in `examples/`:
 
-## Features
+| Demo | Script |
+|---|---|
+| UFC Trainer (webcam or fight footage) | `ufc_trainer.py` |
+| Hole in the Wall (desktop) | `hole_in_wall_game.py` |
+| Hole in the Wall (browser, WebGL) | `hole_in_wall_web/server.py` |
+| Pick-and-place with a puppeted arm | `pick_place_game.py` |
+| Arm puppet proof of concept | `arm_puppet_poc.py` |
+| Virtual 2D arm, hand-servoed | `virtual_arm_poc.py` |
+| Hand-as-mouse screen control | `screen_control.py` |
+| Gesture recognition | `demo_gestures.py` |
+| Raw hand detection and tracking | `detect_hand.py` |
+| Hand-to-arm inverse kinematics | `demo_arm_control.py` |
 
-✅ **Stage 1: Hand Detection & Tracking** — Real-time pose estimation with trajectory history, velocity/acceleration calculation, stability detection
-✅ **Stage 2: Screen Control** — Gesture-based mouse control with pinch, point, swipe, and two-finger operations
-✅ **Stage 3: Gesture Recognition** — Template-based gesture matching (static and temporal), built-in gestures, custom training
-✅ **Stage 4: Robotic Arm Interface** — 3-DOF and 6-DOF arm kinematics, forward/inverse kinematics, hand-to-arm mapping, trajectory planning
+**UFC Trainer**: shadowbox at the camera and the HUD calls JAB, CROSS, HOOK, UPPERCUT, FRONT KICK, and ROUNDHOUSE as they land, with peak limb speed in m/s, target height (head/body/legs), per-strike counts, strikes-per-minute pace, named combos (ONE-TWO, ONE-TWO-THREE), live stance (orthodox/southpaw) and guard reads, and a corner that nags you to get your HANDS UP. Press `p` for a third-person instant replay of your last few seconds. Run it on footage with `--video fight.mp4` (add `--out annotated.mp4` for headless full-speed rendering): both fighters are tracked as RED and BLUE, each with their own stats.
 
-## Quick Start
+**Hole in the Wall**: your pose puppets a chunky stickman while a wall with a stickman-shaped hole rushes in. Strike the pose so he fits; miss and it flattens him. Hearts, streak multipliers, PERFECT bonuses, persistent high score. The web edition keeps Python for camera, tracking, and game state, and streams to a PixiJS/WebGL renderer in the browser (neon arena, bloom, WebAudio) at `http://localhost:8765`.
+
+**Arm demos**: your own arm drives a simulated robot arm, either angle-for-angle (shoulder/elbow/wrist map onto joints, fingers aim the claw, pinch closes the gripper) or by palm position via resolved-rate Jacobian servoing. The pick-and-place game turns that into a scored task: grab blocks, carry them to the bin, drop them in.
+
+## Quick start
 
 ```bash
-# Install dependencies
 pip install -r requirements.txt
 
-# Run examples
-python examples/detect_hand.py          # Hand detection & tracking
-python examples/screen_control.py       # Hand → mouse control
-python examples/demo_gestures.py        # Gesture recognition
-python examples/demo_arm_control.py     # Hand → arm control
-python examples/ufc_trainer.py          # Strike & stance detection (webcam)
-python examples/ufc_trainer.py --video fight.mp4 --out annotated.mp4  # on footage
+# Optional, per demo:
+pip install ultralytics   # UFC trainer's fight-footage engine (auto-downloads yolo11n.pt)
+pip install aiohttp       # Hole in the Wall web edition
 
-# Run tests
-python tests/test_kinematics.py
-python tests/test_gestures.py
-python tests/test_strikes.py
-python tests/test_replay.py
+python examples/ufc_trainer.py
 ```
 
-## Architecture
+Note for Python 3.12: the pins in `requirements.txt` may fail to install. A verified working set is `mediapipe==0.10.18`, `opencv-python==4.10.0.84`, `numpy==1.26.4`. Do not go past mediapipe 0.10.18 casually; 0.10.35+ drops the legacy `mp.solutions` API that the hand detector uses.
 
-### Hand Detection Module (`src/hand_detection/detector.py`)
+## How it works
 
-Real-time hand pose estimation using MediaPipe with advanced tracking:
+### Tracking stack (`src/hand_detection/`, `src/pose_detection/`)
 
-- **21-point hand landmarks** — Fingertips, finger bases, palm
-- **Multi-hand support** — Track up to 2 hands independently
-- **Motion metrics** — Velocity, acceleration, jitter, stability scoring
-- **Gesture state machine** — Foundation for temporal gesture recognition
-- **Trajectory history** — Configurable frame buffer for historical analysis
+- **`hand_detection/detector.py`**: 21-point hand landmarks for up to 2 hands, with velocity, acceleration, jitter, stability scoring, and a configurable trajectory history.
+- **`pose_detection/detector.py`**: 33-landmark body pose. `get_body3d()` returns MediaPipe's world landmarks (meters, origin at the hip midpoint), a genuine 3D skeleton that the combat and replay systems are built on.
+- **`pose_detection/holistic.py`** and **`tasks_detector.py`**: face blendshapes (real expression scores) and dedicated finger tracking, used to mirror blinks and all five fingers on the avatar.
+- **`pose_detection/multi_pose.py`**: multi-person 3D pose via the Tasks PoseLandmarker, with RED/BLUE fighter identity held by hip proximity and trunk-color histograms.
+- **`pose_detection/topdown.py`**: the fight-footage engine. Multi-person pose on a full broadcast frame fails exactly when fighters overlap, so this goes top-down: YOLO11 detects every person, ByteTrack carries IDs through occlusion and crossovers, and MediaPipe pose runs on each fighter's crop (a clean single-person problem) while keeping the 3D world landmarks. Identity is verified every frame against a trunk-color histogram; a slot unbinds after ~0.4 s of wrong colors, preferring to sit empty over mis-attributing strikes.
+- **`utils/filters.py`**: One Euro filter for landmark smoothing (adaptive cutoff: kills jitter at rest, tracks tightly in motion).
 
-**Key Methods:**
-```python
-detector = HandDetector(max_hands=2, confidence=0.6, history_frames=30)
-results, h, w, c = detector.detect(frame)
-hands = detector.get_hand_landmarks(results, h, w)
-pinch_distance = detector.get_pinch_distance(hand_data)
-velocity = detector.get_hand_velocity(hand_id)
-stability = detector.get_stability_score(hand_id)
-```
+### Strike and stance detection (`src/combat/`)
 
-### Screen Control Module (`src/control/screen_control.py`)
+Runs on the 3D world landmarks, so punch speeds are physical m/s and thresholds hold at any camera distance:
 
-Gesture-based mouse and system control with state management:
-
-- **Point gesture** — Index finger extended → cursor control
-- **Pinch gesture** — Thumb + index close → click action
-- **Palm open** — All fingers extended → drag mode
-- **Swipe gestures** — Left/right/up/down detection
-- **Two-finger pinch** — Scroll wheel control
-- **Gesture recording** — Save gesture sequences for training
-
-**Gesture State Machine:**
-- IDLE → POINTING → moving cursor
-- POINTING → PINCHING → click
-- PINCHING → IDLE → release
-- POINTING → SWIPING → directional action
-
-### Gesture Recognition Engine (`src/gestures/recognizer.py`)
-
-Template-based gesture recognition with static and temporal support:
-
-- **Built-in gestures** — Thumbs up/down, OK sign, peace, rock, fist, palm, pointing, victory
-- **Custom gestures** — Train from recorded samples using averaging
-- **Distance metrics** — Euclidean distance for static poses, DTW for temporal sequences
-- **Confidence scoring** — 0-1 score indicating recognition confidence
-- **Dynamic gestures** — Multi-frame temporal sequences with temporal alignment
-
-**Example Usage:**
-```python
-recognizer = GestureRecognizer()
-
-# Static gesture recognition
-matches = recognizer.recognize(hand_data, top_k=3)
-for match in matches:
-    print(f"{match.gesture_name}: {match.confidence:.2f}")
-
-# Train custom gesture
-samples = [record_gesture() for _ in range(5)]
-recognizer.train_gesture('custom_gesture', samples)
-
-# Temporal gesture recognition
-trajectory = [detector.get_hand_landmarks(...) for _ in range(10)]
-matches = recognizer.recognize_temporal(trajectory)
-```
-
-### Combat / Strike Detection (`src/combat/`)
-
-UFC-style strike and stance detection from MediaPipe's 3D world landmarks
-(meters, hip-centered), so punch speeds are physical m/s and thresholds hold
-at any camera distance:
-
-- **Strikes** — jab, cross, hook, uppercut, front kick, roundhouse; each
-  event carries peak limb speed, reach, and target height (head/body/legs)
-- **Classification** — per-limb speed-gated excursions; elbow angle separates
-  straights from arcing punches; directions project onto the fighter's own
-  torso axes, so detection works facing the camera or side-on
-- **Stance & guard** — orthodox/southpaw/squared, lead hand, guard
-  high/half/down, majority-voted over recent frames
-- **Retraction rejection** — a strike's return path gains no reach from the
-  body center and is ignored, so nothing double-counts
+- **Strikes**: jab, cross, hook, uppercut, front kick, roundhouse. Each event carries peak limb speed, reach, and target height.
+- **Classification**: per-limb speed-gated excursions; elbow angle separates straights from arcing punches; directions project onto the fighter's own torso axes, so detection works facing the camera or side-on.
+- **Stance and guard**: orthodox/southpaw/squared, lead hand, guard high/half/down, majority-voted over recent frames.
+- **Retraction rejection**: a strike's return path gains no reach from the body center and is ignored, so nothing double-counts.
 
 ```python
 detector = StrikeDetector()
@@ -124,256 +66,62 @@ for event in detector.update(body3d, t, lead=posture['lead']):
     print(event.type, event.side, event.target, f'{event.speed:.1f} m/s')
 ```
 
-Run it live from a webcam (shadowboxing) or on fight footage with
-`examples/ufc_trainer.py`. Footage defaults to the top-down engine
-(`src/pose_detection/topdown.py`): YOLO detects and ByteTrack-follows every
-person, then MediaPipe pose runs on each fighter's crop — a clean
-single-person problem — keeping the 3D world landmarks the strike pipeline
-needs. RED/BLUE identity rides on the YOLO track ID, verified every frame
-against a trunk-color histogram: a slot never learns a mismatched person's
-colors and unbinds after ~0.4 s of wrong colors, preferring to sit empty
-over mis-attributing strikes (`--engine mediapipe` falls back to the
-single-pass multi-person detector in `multi_pose.py`).
+### Third-person instant replay (`src/render/replay.py`)
 
-### Third-Person Instant Replay (`src/render/replay.py`)
+Because the world landmarks are a true 3D skeleton, the trainer keeps a rolling recording of your pose and can re-render it from viewpoints the webcam never had: slow motion from a virtual camera orbiting you, strike calls on a scrubbable timeline, `a`/`d`/`w`/`s` to steer. The origin rides on your hips so the replay shows body mechanics in place, and the view is deliberately un-mirrored: it is what you look like from outside, not what your mirror shows.
 
-Because the world landmarks are a true 3D skeleton, the trainer keeps a
-rolling recording of your pose and can re-render it from viewpoints the
-webcam never had. Press `p` in `ufc_trainer.py` to watch your last few
-seconds in slow motion from a virtual camera orbiting you — strike calls
-replay on a scrubbable timeline, and `a`/`d`/`w`/`s` steer the camera. The
-origin rides on your hips, so the replay shows body mechanics in place
-(footwork translation is factored out), and the view is deliberately
-un-mirrored: it's what you look like from outside, not what your mirror
-shows.
+### Stickman avatar (`src/render/stickman.py`)
 
-### Robotic Arm Interface
+A thick-limbed avatar driven 1:1 by your pose, living at a fixed position and scale in the game world. The camera is a controller, not the view. With the Tasks models it also mirrors eye blinks and individual fingers.
 
-#### Kinematics (`src/arm/kinematics.py`)
+### Robotic arm (`src/arm/`)
 
-Forward and inverse kinematics solvers for robotic arms:
+- **`kinematics.py`**: Denavit-Hartenberg parameterization, forward and inverse kinematics (numerical solver), Jacobian, joint limits. 3-DOF and 6-DOF configs ship in `data/arm_configs/`.
+- **`arm_controller.py`**: hand-to-workspace mapping, position and velocity control modes, smooth trajectory generation.
+- **`visualizer.py`**: lightweight OpenCV render of a planar arm with a two-jaw gripper.
+- **`pose_detection/arm_mapping.py`**: maps a tracked human arm onto planar robot joint angles for the puppet demos.
 
-- **Denavit-Hartenberg (DH) parameterization** — Standard arm representation
-- **Forward kinematics** — Joint angles → end effector pose
-- **Inverse kinematics** — End effector pose → joint angles (numerical solver)
-- **Jacobian computation** — Velocity transformation
-- **Joint limits** — Automatic enforcement of angular/position limits
-- **Configurable DOF** — Support 3-DOF, 6-DOF, or custom arms
+### Screen control and gestures (`src/control/`, `src/gestures/`)
 
-**Example:**
-```python
-kinematics = Kinematics.from_config('data/arm_configs/3dof_arm.json')
+Point to move the cursor, pinch to click, open palm to drag, swipes to navigate, two-finger pinch to scroll, all through a gesture state machine. The recognizer matches built-in static gestures (thumbs up/down, OK, peace, rock, fist, palm, pointing) plus custom gestures trained from recorded samples, with DTW for temporal sequences.
 
-# Forward kinematics
-pose = kinematics.forward_kinematics(np.array([0, 0.5, -0.5]))
-end_effector = pose[:3, 3]  # 3D position
-
-# Inverse kinematics
-target_pose = np.eye(4)
-target_pose[:3, 3] = [300, 100, 500]  # Target position (mm)
-joints, success = kinematics.inverse_kinematics(target_pose)
-```
-
-#### Arm Controller (`src/arm/arm_controller.py`)
-
-High-level arm control with hand mapping and trajectory generation:
-
-- **Hand-to-arm mapping** — Project hand position to arm workspace
-- **Position control mode** — Direct end effector positioning
-- **Velocity control mode** — Continuous velocity-based motion
-- **Workspace management** — Define reachable boundaries
-- **Trajectory generation** — Smooth motion with acceleration limits
-- **State management** — Save/load arm configuration
-
-**Example:**
-```python
-controller = ArmController(kinematics, mode=ControlMode.POSITION)
-controller.enable_hand_tracking(hand_origin=[0, 0, 500])
-
-# Each frame:
-controller.set_hand_target_position(hand_data, frame_w, frame_h)
-controller.step_simulation(dt=0.01)
-current_joints = controller.current_joints
-```
-
-## Project Structure
+## Project structure
 
 ```
 hand-control/
 ├── src/
-│   ├── hand_detection/
-│   │   ├── detector.py          # HandDetector class
-│   │   └── __init__.py
-│   ├── gestures/
-│   │   ├── recognizer.py        # GestureRecognizer class
-│   │   └── __init__.py
-│   ├── control/
-│   │   ├── screen_control.py    # ScreenController class
-│   │   └── __init__.py
-│   ├── arm/
-│   │   ├── kinematics.py        # Kinematics solver
-│   │   ├── arm_controller.py    # ArmController class
-│   │   └── __init__.py
-│   └── utils/
-│       └── __init__.py
-├── data/
-│   ├── arm_configs/
-│   │   ├── 3dof_arm.json        # 3-DOF arm DH parameters
-│   │   └── 6dof_arm.json        # 6-DOF industrial arm
-│   ├── gestures/                # Training data (populated by user)
-│   └── models/                  # Trained gesture models
-├── config/
-│   └── control_config.json      # System configuration
-├── tests/
-│   ├── test_kinematics.py       # Kinematics unit tests
-│   └── test_gestures.py         # Gesture recognition tests
-├── examples/
-│   ├── detect_hand.py           # Hand detection demo
-│   ├── screen_control.py        # Screen control demo
-│   ├── demo_gestures.py         # Gesture recognition demo
-│   └── demo_arm_control.py      # Arm control demo
-├── docs/
-│   └── DEVELOPMENT.md           # Developer guide
-└── README.md
-```
-
-## Configuration
-
-All system parameters are configurable via `config/control_config.json`:
-
-```json
-{
-  "camera": {"index": 0, "width": 1280, "height": 720, "fps": 30},
-  "hand_detection": {"max_hands": 2, "confidence_threshold": 0.6},
-  "screen_control": {"smoothing_factor": 0.7, "pinch_distance_threshold": 30},
-  "gesture_recognition": {"confidence_threshold": 0.7},
-  "arm_control": {
-    "control_mode": "position",
-    "workspace": {"min_x": -500, "max_x": 500, ...}
-  }
-}
-```
-
-## Gesture Library
-
-### Built-in Static Gestures
-- **thumbs_up** — Thumb extended upward
-- **thumbs_down** — Thumb extended downward
-- **ok_sign** — Thumb + index form circle
-- **peace** — Index + middle extended
-- **rock** — Index + pinky extended
-- **fist** — Closed hand
-- **open_palm** — All fingers extended
-- **pointing** — Index finger extended
-
-### Built-in Screen Control Gestures
-- **point** — Move cursor
-- **pinch** — Click
-- **palm_open** — Drag mode
-- **swipe_left/right/up/down** — Scroll/navigate
-- **two_finger_pinch** — Scroll wheel
-
-## Arm Configurations
-
-### 3-DOF Planar Arm
-- Configuration: Shoulder, elbow, wrist
-- Workspace: XY plane, 500mm reach
-- Use case: Desktop manipulation, basic tasks
-- File: `data/arm_configs/3dof_arm.json`
-
-### 6-DOF Industrial Arm
-- Configuration: ±310mm base, 6 revolute joints
-- Workspace: 1.9m reach, full 3D positioning + orientation
-- Use case: Precision manipulation, complex tasks
-- File: `data/arm_configs/6dof_arm.json`
-
-## Dependencies
-
-```
-opencv-python>=4.8.0      # Video capture and processing
-mediapipe>=0.10.0         # Hand pose estimation
-numpy>=1.24.0             # Numerical computing
-scipy>=1.11.0             # Scientific computing
-pyautogui>=0.9.53         # Screen control (macOS/Linux)
-```
-
-## Examples
-
-### 1. Real-time Hand Detection
-```bash
-python examples/detect_hand.py
-# Shows: Hand landmarks, confidence scores, motion metrics
-```
-
-### 2. Hand-to-Mouse Control
-```bash
-python examples/screen_control.py
-# Controls: Point gesture → move mouse, Pinch → click
-```
-
-### 3. Gesture Recognition
-```bash
-python examples/demo_gestures.py
-# Shows: Real-time gesture matching with confidence scores
-```
-
-### 4. Hand-Controlled Robotic Arm
-```bash
-python examples/demo_arm_control.py
-# Controls: Hand position → 3-DOF arm end effector
+│   ├── hand_detection/     # 21-point hand tracking
+│   ├── pose_detection/     # body pose: single, holistic, tasks, multi-person, top-down
+│   ├── combat/             # strike detection, stance/guard classification
+│   ├── render/             # stickman avatar, 3D instant replay
+│   ├── gestures/           # static + temporal gesture recognition
+│   ├── control/            # hand-as-mouse screen control
+│   ├── arm/                # kinematics, arm controller, visualizer
+│   └── utils/              # One Euro filter
+├── examples/               # all runnable demos (see table above)
+├── tests/                  # kinematics, gestures, strikes, replay
+├── data/                   # arm configs, gesture data, model cache, high scores
+├── config/                 # control_config.json
+└── docs/                   # DEVELOPMENT.md, pose reference
 ```
 
 ## Testing
 
-Run the test suite to verify all components:
-
 ```bash
-# Kinematics tests (forward/inverse, Jacobian, limits)
-python tests/test_kinematics.py
-
-# Gesture recognition tests (matching, training, temporal)
-python tests/test_gestures.py
+python tests/test_kinematics.py   # FK/IK, Jacobian, joint limits
+python tests/test_gestures.py     # matching, training, temporal
+python tests/test_strikes.py      # strike classification, incl. torso-overlap regressions
+python tests/test_replay.py       # replay buffer and virtual camera
 ```
+
+## Configuration
+
+System parameters live in `config/control_config.json` (camera, detection confidence, smoothing, workspace bounds). Strike thresholds are constants at the top of `src/combat/strike_detector.py`.
 
 ## Development
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for:
-- Setup instructions
-- Architecture details
-- Coordinate systems and conventions
-- Troubleshooting guide
-- Contributing guidelines
-
-## Performance
-
-Typical performance on modern hardware:
-
-- **Hand detection:** 30 FPS @ 1280×720 (M-series Mac)
-- **Gesture recognition:** <50ms per frame
-- **Inverse kinematics:** 20-100ms (depends on convergence)
-- **Arm simulation:** Real-time (limited by display refresh)
-
-## Future Extensions
-
-- [ ] Real hardware integration (serial/Ethernet arm interface)
-- [ ] Force feedback and haptics
-- [ ] Multi-modal sensors (depth, IMU)
-- [ ] Advanced gesture learning (neural networks)
-- [ ] Grasp planning and object manipulation
-- [ ] Collaborative robot safety
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for setup, architecture details, coordinate conventions, and troubleshooting.
 
 ## License
 
-MIT License - See LICENSE file
-
-## Contributing
-
-Contributions welcome! Please:
-1. Follow the code style (PEP 8)
-2. Add tests for new features
-3. Update documentation
-4. Submit pull requests
-
----
-
-**Ready to control the world with your hands! 🤖**
+MIT
