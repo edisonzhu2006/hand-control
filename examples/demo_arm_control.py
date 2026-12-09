@@ -2,10 +2,12 @@
 """Demo: Control simulated robotic arm with hand gestures."""
 
 import sys
+from pathlib import Path
 import cv2
 import numpy as np
 
-sys.path.insert(0, '/Users/edison.zhu/hand-control')
+ROOT = str(Path(__file__).resolve().parents[1])
+sys.path.insert(0, ROOT)
 from src.hand_detection.detector import HandDetector
 from src.arm.kinematics import Kinematics
 from src.arm.arm_controller import ArmController, ControlMode
@@ -70,7 +72,7 @@ def main():
 
     # Load 3-DOF arm
     kinematics = Kinematics.from_config(
-        '/Users/edison.zhu/hand-control/data/arm_configs/3dof_arm.json'
+        ROOT + '/data/arm_configs/3dof_arm.json'
     )
     arm_controller = ArmController(kinematics, ControlMode.POSITION)
     arm_controller.enable_hand_tracking(hand_origin=np.array([0, 0, 500]))

@@ -3,9 +3,11 @@ Tests for robotic arm kinematics.
 """
 
 import sys
+from pathlib import Path
 import numpy as np
 
-sys.path.insert(0, '/Users/edison.zhu/hand-control')
+ROOT = str(Path(__file__).resolve().parents[1])
+sys.path.insert(0, ROOT)
 
 from src.arm.kinematics import Kinematics, DHParameter
 
@@ -122,7 +124,7 @@ def test_joint_limits():
 
 def test_dh_parameter_loading():
     """Test loading DH parameters from config."""
-    config_path = '/Users/edison.zhu/hand-control/data/arm_configs/3dof_arm.json'
+    config_path = ROOT + '/data/arm_configs/3dof_arm.json'
 
     kinematics = Kinematics.from_config(config_path)
 

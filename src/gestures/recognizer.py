@@ -72,7 +72,7 @@ class GestureMatch:
 class GestureRecognizer:
     """Recognize hand gestures from pose data."""
 
-    def __init__(self, data_dir: str = '/Users/edison.zhu/hand-control/data'):
+    def __init__(self, data_dir: str = str(Path(__file__).resolve().parents[2] / 'data')):
         """Initialize gesture recognizer.
 
         Args:
