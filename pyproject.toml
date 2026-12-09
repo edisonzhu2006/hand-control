@@ -1,0 +1,9 @@
+[project]
+name = "handcontrol"
+version = "0.1.0"
+description = "Webcam hand and body tracking, with a fight trainer, a pose game, a puppeted robot arm and a hand mouse built on it"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

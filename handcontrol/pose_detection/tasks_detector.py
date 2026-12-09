@@ -25,8 +25,8 @@ from mediapipe.tasks.python import vision
 
 from .detector import PoseDetector
 from .holistic import classify_gesture
+from handcontrol.paths import MODEL_DIR
 
-MODEL_DIR = '/Users/edison.zhu/hand-control/data/models'
 MODEL_URLS = {
     'face_landmarker.task':
         'https://storage.googleapis.com/mediapipe-models/face_landmarker/'

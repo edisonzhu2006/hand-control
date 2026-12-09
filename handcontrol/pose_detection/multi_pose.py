@@ -23,8 +23,8 @@ from mediapipe.tasks import python as mp_tasks
 from mediapipe.tasks.python import vision
 
 from .detector import PoseDetector
+from handcontrol.paths import MODEL_DIR
 
-MODEL_DIR = '/Users/edison.zhu/hand-control/data/models'
 MODEL_URL = ('https://storage.googleapis.com/mediapipe-models/pose_landmarker/'
              'pose_landmarker_{v}/float16/latest/pose_landmarker_{v}.task')
 

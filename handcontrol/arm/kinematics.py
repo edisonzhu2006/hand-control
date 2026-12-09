@@ -255,6 +255,7 @@ class Kinematics:
         Returns:
             jacobian: 6xN Jacobian matrix
         """
+        joint_angles = np.asarray(joint_angles, dtype=float)
         delta = 1e-5
         jacobian = np.zeros((6, self.num_joints))
 

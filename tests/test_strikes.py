@@ -7,13 +7,11 @@ the emitted events; stance/guard classifiers get static poses.
 """
 
 import math
-import sys
 
 import numpy as np
 
-sys.path.insert(0, '/Users/edison.zhu/hand-control')
 
-from src.combat import (StrikeDetector, StanceTracker, body_axes,
+from handcontrol.combat import (StrikeDetector, StanceTracker, body_axes,
                         classify_guard, classify_stance)
 
 FPS = 30

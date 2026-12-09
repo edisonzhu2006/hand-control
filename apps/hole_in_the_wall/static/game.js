@@ -1,6 +1,6 @@
 /* Hole in the Wall — PixiJS/WebGL renderer.
  * Python streams game state over a websocket; this file only draws and plays
- * sound. Geometry mirrors src/render/stickman.py (Stickman height 300).
+ * sound. Geometry mirrors handcontrol/render/stickman.py (Stickman height 300).
  */
 
 const W = 960, H = 540;

@@ -14,20 +14,16 @@ Controls:
     q          - quit
 """
 
-import sys
-from pathlib import Path
 
 import cv2
 import numpy as np
 
-ROOT = str(Path(__file__).resolve().parents[1])
-sys.path.insert(0, ROOT)
-from src.hand_detection.detector import HandDetector
-from src.arm.kinematics import Kinematics
-from src.arm.visualizer import ArmVisualizer2D
-from src.gestures.recognizer import GestureRecognizer
+from handcontrol.hand_detection.detector import HandDetector
+from handcontrol.arm.kinematics import Kinematics
+from handcontrol.arm.visualizer import ArmVisualizer2D
+from handcontrol.gestures.recognizer import GestureRecognizer
+from handcontrol.paths import ARM_CONFIG
 
-ARM_CONFIG = ROOT + '/data/arm_configs/3dof_arm.json'
 PANEL_H = 480
 SIM_W = 480
 HOME_POSE = np.array([0.6, -0.9, 0.4])

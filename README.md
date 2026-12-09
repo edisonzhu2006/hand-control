@@ -1,127 +1,136 @@
-# Hand Control
+# hand-control
 
-Turn a webcam into a controller. One tracking stack (MediaPipe hands, pose, and face), several things built on top of it: a gesture-driven mouse, pose-driven games, hand-puppeted robot arms, and a UFC trainer that calls your strikes live or analyzes real fight footage with both fighters tracked.
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![MediaPipe](https://img.shields.io/badge/MediaPipe-0.10.18-0097A7)
+![OpenCV](https://img.shields.io/badge/OpenCV-4.10-5C3EE8)
 
-## Demos
+Your webcam as a controller. One tracking library follows your hands, body
+and face; four projects are built on top of it.
 
-Everything runnable lives in `examples/`:
+| project | what you do | run |
+|---|---|---|
+| [UFC Trainer](#ufc-trainer) | shadowbox, and it calls your strikes, speed and stance live, or analyzes fight footage | `python -m apps.ufc_trainer` |
+| [Hole in the Wall](#hole-in-the-wall) | strike the pose on the wall before it reaches you | `python -m apps.hole_in_the_wall` |
+| [Robot Arm](#robot-arm) | puppet a simulated robot arm with your own arm and drop blocks in a bin | `python -m apps.robot_arm` |
+| [Hand Mouse](#hand-mouse) | move the cursor with your hand, pinch to click | `python -m apps.hand_mouse` |
 
-| Demo | Script |
-|---|---|
-| UFC Trainer (webcam or fight footage) | `ufc_trainer.py` |
-| Hole in the Wall (desktop) | `hole_in_wall_game.py` |
-| Hole in the Wall (browser, WebGL) | `hole_in_wall_web/server.py` |
-| Pick-and-place with a puppeted arm | `pick_place_game.py` |
-| Arm puppet proof of concept | `arm_puppet_poc.py` |
-| Virtual 2D arm, hand-servoed | `virtual_arm_poc.py` |
-| Hand-as-mouse screen control | `screen_control.py` |
-| Gesture recognition | `demo_gestures.py` |
-| Raw hand detection and tracking | `detect_hand.py` |
-| Hand-to-arm inverse kinematics | `demo_arm_control.py` |
-
-**UFC Trainer**: shadowbox at the camera and the HUD calls JAB, CROSS, HOOK, UPPERCUT, FRONT KICK, and ROUNDHOUSE as they land, with peak limb speed in m/s, target height (head/body/legs), per-strike counts, strikes-per-minute pace, named combos (ONE-TWO, ONE-TWO-THREE), live stance (orthodox/southpaw) and guard reads, and a corner that nags you to get your HANDS UP. Press `p` for a third-person instant replay of your last few seconds. Run it on footage with `--video fight.mp4` (add `--out annotated.mp4` for headless full-speed rendering): both fighters are tracked as RED and BLUE, each with their own stats.
-
-**Hole in the Wall**: your pose puppets a chunky stickman while a wall with a stickman-shaped hole rushes in. Strike the pose so he fits; miss and it flattens him. Hearts, streak multipliers, PERFECT bonuses, persistent high score. The web edition keeps Python for camera, tracking, and game state, and streams to a PixiJS/WebGL renderer in the browser (neon arena, bloom, WebAudio) at `http://localhost:8765`.
-
-**Arm demos**: your own arm drives a simulated robot arm, either angle-for-angle (shoulder/elbow/wrist map onto joints, fingers aim the claw, pinch closes the gripper) or by palm position via resolved-rate Jacobian servoing. The pick-and-place game turns that into a scored task: grab blocks, carry them to the bin, drop them in.
-
-## Quick start
+## Setup
 
 ```bash
 pip install -r requirements.txt
-
-# Optional, per demo:
-pip install ultralytics   # UFC trainer's fight-footage engine (auto-downloads yolo11n.pt)
-pip install aiohttp       # Hole in the Wall web edition
-
-python examples/ufc_trainer.py
+python -m apps.ufc_trainer          # run any project from the repository root
 ```
 
-Note for Python 3.12: the pins in `requirements.txt` may fail to install. A verified working set is `mediapipe==0.10.18`, `opencv-python==4.10.0.84`, `numpy==1.26.4`. Do not go past mediapipe 0.10.18 casually; 0.10.35+ drops the legacy `mp.solutions` API that the hand detector uses.
+Stay on mediapipe 0.10.18: later versions drop the `mp.solutions` API the
+hand tracker uses. Analyzing fight footage also needs `pip install
+ultralytics`. Model files download to `data/models/` on first use.
 
-## How it works
+## UFC Trainer
 
-### Tracking stack (`src/hand_detection/`, `src/pose_detection/`)
+Shadowbox at the camera and the screen calls each strike as it lands: jab,
+cross, hook, uppercut, front kick and roundhouse. Each call shows how fast the
+hand or foot was moving (m/s) and whether it went to the head, body or legs.
+A side panel keeps counts, strikes per minute, combos (ONE-TWO, ONE-TWO-THREE),
+your stance and your guard, and tells you to get your hands up when they drop.
 
-- **`hand_detection/detector.py`**: 21-point hand landmarks for up to 2 hands, with velocity, acceleration, jitter, stability scoring, and a configurable trajectory history.
-- **`pose_detection/detector.py`**: 33-landmark body pose. `get_body3d()` returns MediaPipe's world landmarks (meters, origin at the hip midpoint), a genuine 3D skeleton that the combat and replay systems are built on.
-- **`pose_detection/holistic.py`** and **`tasks_detector.py`**: face blendshapes (real expression scores) and dedicated finger tracking, used to mirror blinks and all five fingers on the avatar.
-- **`pose_detection/multi_pose.py`**: multi-person 3D pose via the Tasks PoseLandmarker, with RED/BLUE fighter identity held by hip proximity and trunk-color histograms.
-- **`pose_detection/topdown.py`**: the fight-footage engine. Multi-person pose on a full broadcast frame fails exactly when fighters overlap, so this goes top-down: YOLO11 detects every person, ByteTrack carries IDs through occlusion and crossovers, and MediaPipe pose runs on each fighter's crop (a clean single-person problem) while keeping the 3D world landmarks. Identity is verified every frame against a trunk-color histogram; a slot unbinds after ~0.4 s of wrong colors, preferring to sit empty over mis-attributing strikes.
-- **`utils/filters.py`**: One Euro filter for landmark smoothing (adaptive cutoff: kills jitter at rest, tracks tightly in motion).
-
-### Strike and stance detection (`src/combat/`)
-
-Runs on the 3D world landmarks, so punch speeds are physical m/s and thresholds hold at any camera distance:
-
-- **Strikes**: jab, cross, hook, uppercut, front kick, roundhouse. Each event carries peak limb speed, reach, and target height.
-- **Classification**: per-limb speed-gated excursions; elbow angle separates straights from arcing punches; directions project onto the fighter's own torso axes, so detection works facing the camera or side-on.
-- **Stance and guard**: orthodox/southpaw/squared, lead hand, guard high/half/down, majority-voted over recent frames.
-- **Retraction rejection**: a strike's return path gains no reach from the body center and is ignored, so nothing double-counts.
-
-```python
-detector = StrikeDetector()
-posture = stance_tracker.update(body3d)
-for event in detector.update(body3d, t, lead=posture['lead']):
-    print(event.type, event.side, event.target, f'{event.speed:.1f} m/s')
-```
-
-### Third-person instant replay (`src/render/replay.py`)
-
-Because the world landmarks are a true 3D skeleton, the trainer keeps a rolling recording of your pose and can re-render it from viewpoints the webcam never had: slow motion from a virtual camera orbiting you, strike calls on a scrubbable timeline, `a`/`d`/`w`/`s` to steer. The origin rides on your hips so the replay shows body mechanics in place, and the view is deliberately un-mirrored: it is what you look like from outside, not what your mirror shows.
-
-### Stickman avatar (`src/render/stickman.py`)
-
-A thick-limbed avatar driven 1:1 by your pose, living at a fixed position and scale in the game world. The camera is a controller, not the view. With the Tasks models it also mirrors eye blinks and individual fingers.
-
-### Robotic arm (`src/arm/`)
-
-- **`kinematics.py`**: Denavit-Hartenberg parameterization, forward and inverse kinematics (numerical solver), Jacobian, joint limits. 3-DOF and 6-DOF configs ship in `data/arm_configs/`.
-- **`arm_controller.py`**: hand-to-workspace mapping, position and velocity control modes, smooth trajectory generation.
-- **`visualizer.py`**: lightweight OpenCV render of a planar arm with a two-jaw gripper.
-- **`pose_detection/arm_mapping.py`**: maps a tracked human arm onto planar robot joint angles for the puppet demos.
-
-### Screen control and gestures (`src/control/`, `src/gestures/`)
-
-Point to move the cursor, pinch to click, open palm to drag, swipes to navigate, two-finger pinch to scroll, all through a gesture state machine. The recognizer matches built-in static gestures (thumbs up/down, OK, peace, rock, fist, palm, pointing) plus custom gestures trained from recorded samples, with DTW for temporal sequences.
-
-## Project structure
-
-```
-hand-control/
-├── src/
-│   ├── hand_detection/     # 21-point hand tracking
-│   ├── pose_detection/     # body pose: single, holistic, tasks, multi-person, top-down
-│   ├── combat/             # strike detection, stance/guard classification
-│   ├── render/             # stickman avatar, 3D instant replay
-│   ├── gestures/           # static + temporal gesture recognition
-│   ├── control/            # hand-as-mouse screen control
-│   ├── arm/                # kinematics, arm controller, visualizer
-│   └── utils/              # One Euro filter
-├── examples/               # all runnable demos (see table above)
-├── tests/                  # kinematics, gestures, strikes, replay
-├── data/                   # arm configs, gesture data, model cache, high scores
-├── config/                 # control_config.json
-└── docs/                   # DEVELOPMENT.md, pose reference
-```
-
-## Testing
+Press `p` for an instant replay: your last few seconds re-rendered as a 3D
+stick figure from a camera that orbits you, in slow motion.
 
 ```bash
-python tests/test_kinematics.py   # FK/IK, Jacobian, joint limits
-python tests/test_gestures.py     # matching, training, temporal
-python tests/test_strikes.py      # strike classification, incl. torso-overlap regressions
-python tests/test_replay.py       # replay buffer and virtual camera
+python -m apps.ufc_trainer                                    # webcam
+python -m apps.ufc_trainer --video fight.mp4                  # footage: tracks both fighters, RED and BLUE
+python -m apps.ufc_trainer --video fight.mp4 --out marked.mp4 # no window, writes an annotated video
 ```
 
-## Configuration
+| key | live | replay |
+|---|---|---|
+| `p` | open replay | back to live |
+| `r` | reset stats | |
+| `a` `d` / `w` `s` | | orbit / camera height |
+| `-` `=` / `1` `2` `3` | | zoom / speed 0.25x, 0.5x, 1x |
+| `space` `,` `.` | | pause, skip 1 s back or forward |
+| `q` / `ESC` | quit and print a summary | back to live |
 
-System parameters live in `config/control_config.json` (camera, detection confidence, smoothing, workspace bounds). Strike thresholds are constants at the top of `src/combat/strike_detector.py`.
+How it works: MediaPipe gives a 3D skeleton in meters, so speeds are real and
+thresholds hold at any distance from the camera. A strike is a fast reach
+away from the body; the elbow angle separates straight punches from hooks and
+uppercuts, and directions are measured relative to the fighter's own torso, so
+it works facing the camera or side-on. On footage, YOLO finds each fighter,
+ByteTrack keeps their identity through clinches, and pose runs on each
+fighter's crop; a shorts-color check stops strikes being credited to the wrong
+corner.
 
-## Development
+## Hole in the Wall
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for setup, architecture details, coordinate conventions, and troubleshooting.
+A wall with a stick-figure-shaped hole rushes at your avatar, and your body
+controls the avatar. Match the pose before the wall arrives or get flattened.
+Hearts, streak multipliers, PERFECT bonuses, a daily challenge and a saved
+high score.
 
-## License
+<p align="center"><img src="docs/pose_reference.png" alt="The twelve wall poses: T-pose, goalpost, arms up, hands on hips, airplane and others" width="60%"></p>
 
-MIT
+```bash
+python -m apps.hole_in_the_wall           # browser version (3D), opens http://localhost:8765
+python -m apps.hole_in_the_wall.desktop   # simpler OpenCV window version
+```
+
+The browser version keeps the camera, tracking and game logic in Python and
+streams the game state to a Three.js / PixiJS page. Keys: `s` skip a wall,
+`d` daily challenge, `t` two players, `l` leg poses, `m` mute, `h` change
+outfit, `c` save a score card, `ESC` menu.
+
+## Robot Arm
+
+Your arm drives a simulated 3-joint robot arm: your upper arm and forearm
+set the first two joints, the claw points where your fingers point, and
+pinching closes it. In the main game you grab blocks and carry them to the bin.
+
+```bash
+python -m apps.robot_arm              # pick-and-place game (n adds a block)
+python -m apps.robot_arm.puppet       # free play, same controls
+python -m apps.robot_arm.palm_servo   # steer with your palm instead; the arm's tip chases it
+```
+
+The arm model (`handcontrol/arm/`) is a standard Denavit-Hartenberg chain with
+forward and inverse kinematics; 3- and 6-joint configs are in
+`data/arm_configs/`.
+
+## Hand Mouse
+
+Hold a hand up to the camera and the cursor follows your palm; pinch thumb
+and index to click. `q` quits.
+
+```bash
+python -m apps.hand_mouse            # control the cursor
+python -m apps.hand_mouse.gestures   # see which gesture is recognized: thumbs up/down, OK, peace, fist, open palm
+```
+
+On macOS, allow your terminal under Accessibility so it can move the cursor.
+
+## How it fits together
+
+```
+webcam ──> handcontrol/            tracking: hands (21 points), body (33 points, 3D),
+             hand_detection/       face and fingers, several people at once, YOLO + crop
+             pose_detection/       for fight footage; One Euro smoothing
+                │
+                ├── combat/        strike, stance and guard detection        ──> UFC Trainer
+                ├── render/        stick-figure avatar, 3D instant replay    ──> UFC Trainer, Hole in the Wall
+                ├── arm/           robot arm kinematics and drawing          ──> Robot Arm
+                └── gestures/      gesture recognizer, cursor control        ──> Hand Mouse
+                    control/
+```
+
+| folder | what |
+|---|---|
+| [`apps/`](apps/) | the four projects, one folder each |
+| [`handcontrol/`](handcontrol/) | the shared tracking and interpretation library |
+| [`tests/`](tests/) | strike detection (including real misreads that were fixed), replay, kinematics, gestures |
+| [`data/`](data/) | robot arm configs; downloaded models and high scores land here |
+| [`docs/`](docs/) | the wall pose chart |
+
+## Tests
+
+```bash
+pytest
+```

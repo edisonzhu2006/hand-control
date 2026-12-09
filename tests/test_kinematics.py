@@ -3,13 +3,11 @@ Tests for robotic arm kinematics.
 """
 
 import sys
-from pathlib import Path
 import numpy as np
 
-ROOT = str(Path(__file__).resolve().parents[1])
-sys.path.insert(0, ROOT)
 
-from src.arm.kinematics import Kinematics, DHParameter
+from handcontrol.arm.kinematics import Kinematics, DHParameter
+from handcontrol.paths import ARM_CONFIG
 
 
 def test_forward_kinematics_3dof():
@@ -89,7 +87,7 @@ def test_jacobian_computation():
 
     kinematics = Kinematics(dh_params)
 
-    joints = np.array([0, 0])
+    joints = np.array([0.3, 0.5])
     jacobian = kinematics.jacobian(joints)
 
     # Jacobian should be 6x2
@@ -124,7 +122,7 @@ def test_joint_limits():
 
 def test_dh_parameter_loading():
     """Test loading DH parameters from config."""
-    config_path = ROOT + '/data/arm_configs/3dof_arm.json'
+    config_path = ARM_CONFIG
 
     kinematics = Kinematics.from_config(config_path)
 

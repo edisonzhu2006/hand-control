@@ -6,14 +6,12 @@ y down, z away from camera) and checks the rolling window, clip sampling,
 ground estimation, and the virtual-camera projection math.
 """
 
-import sys
 
 import numpy as np
 
-sys.path.insert(0, '/Users/edison.zhu/hand-control')
 
-from src.combat import StrikeEvent
-from src.render.replay import (JOINTS, MAX_INTERP_GAP, ReplayBuffer,
+from handcontrol.combat import StrikeEvent
+from handcontrol.render.replay import (JOINTS, MAX_INTERP_GAP, ReplayBuffer,
                                ReplayView)
 
 FPS = 30

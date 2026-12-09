@@ -35,16 +35,14 @@ Replay controls:
 
 import argparse
 import collections
-import sys
 import time
 
 import cv2
 import numpy as np
 
-sys.path.insert(0, '/Users/edison.zhu/hand-control')
-from src.combat import StrikeDetector, StanceTracker
-from src.pose_detection.multi_pose import MultiPoseDetector, FighterTracks
-from src.render.replay import ReplayBuffer, ReplayView
+from handcontrol.combat import StrikeDetector, StanceTracker
+from handcontrol.pose_detection.multi_pose import MultiPoseDetector, FighterTracks
+from handcontrol.render.replay import ReplayBuffer, ReplayView
 
 FRAME_W, FRAME_H = 960, 540
 FLASH_SECS = 0.9            # how long a strike call stays on screen
@@ -363,7 +361,7 @@ def run_replay(buffer):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    ap = argparse.ArgumentParser(prog='python -m apps.ufc_trainer', description=__doc__.splitlines()[1])
     ap.add_argument('--video', help='analyze a video file instead of the webcam')
     ap.add_argument('--camera', type=int, default=0, help='webcam index')
     ap.add_argument('--out', help='write the annotated video here and skip the '
@@ -398,7 +396,7 @@ def main():
     n = args.fighters or (1 if live else 2)
     engine = args.engine or ('mediapipe' if live else 'topdown')
     if engine == 'topdown':
-        from src.pose_detection.topdown import TopDownDetector
+        from handcontrol.pose_detection.topdown import TopDownDetector
         pose_det = TopDownDetector(num_slots=n, model=args.model)
         get_slots = pose_det.track_fighters
     else:

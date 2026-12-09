@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
 """Screen control demo - move mouse with hand position."""
 
-import sys
-from pathlib import Path
 import cv2
 import time
 
-ROOT = str(Path(__file__).resolve().parents[1])
-sys.path.insert(0, ROOT)
-from src.hand_detection.detector import HandDetector
-from src.control.screen_control import ScreenController
+from handcontrol.hand_detection.detector import HandDetector
+from handcontrol.control.screen_control import ScreenController
 
 
 def main():

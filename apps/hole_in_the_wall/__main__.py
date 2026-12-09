@@ -3,13 +3,13 @@
 Hole in the Wall — WebGL edition server.
 
 Python does everything it already did well — camera capture, MediaPipe pose
-tracking, and the full game state machine from examples/hole_in_wall_game.py —
+tracking, and the full game state machine from desktop.py —
 and streams game state (plus a small camera preview) over a websocket. The
 browser (static/game.js, PixiJS) is a pure renderer: neon arena, glowing
 avatar, bloom, WebAudio sound.
 
 Run:
-    python3 examples/hole_in_wall_web/server.py
+    python -m apps.hole_in_the_wall
 Then play at http://localhost:8765 (opens automatically).
 """
 
@@ -17,7 +17,6 @@ import asyncio
 import base64
 import os
 import json
-import sys
 import threading
 import time
 import webbrowser
@@ -27,12 +26,11 @@ import cv2
 import numpy as np
 from aiohttp import web, WSMsgType
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from src.pose_detection.detector import PoseDetector
-from src.pose_detection.tasks_detector import TasksDetector
-from src.render.stickman import pose_from_body
-from src.utils.filters import OneEuroFilter
-from examples.hole_in_wall_game import (
+from handcontrol.pose_detection.detector import PoseDetector
+from handcontrol.pose_detection.tasks_detector import TasksDetector
+from handcontrol.render.stickman import pose_from_body
+from handcontrol.utils.filters import OneEuroFilter
+from apps.hole_in_the_wall.desktop import (
     HoleInWallGame, match_pose, seg_angle, ang_diff, POSES, EASY_POOL,
     MATCH_TOLERANCE, FALLOFF, PASS_THRESHOLD, GRACE_WINDOW,
     ROUND_TIME, ROUND_TIME_MIN, ROUND_TIME_STEP, PERFECT_MATCH, START_LIVES,

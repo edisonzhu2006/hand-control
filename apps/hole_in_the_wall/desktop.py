@@ -20,16 +20,15 @@ Controls:
 import json
 import os
 import subprocess
-import sys
 import time
 
 import cv2
 import numpy as np
 
-sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parents[1]))
-from src.pose_detection.detector import PoseDetector
-from src.render.stickman import Stickman, pose_from_body, pose_from_angles
-from src.utils.filters import OneEuroFilter
+from handcontrol.pose_detection.detector import PoseDetector
+from handcontrol.render.stickman import Stickman, pose_from_body, pose_from_angles
+from handcontrol.utils.filters import OneEuroFilter
+from handcontrol.paths import DATA_DIR
 
 VIS_THRESHOLD = 0.3
 MATCH_TOLERANCE = 30.0     # deg: a segment within this of the target counts as matched
@@ -48,7 +47,7 @@ FILTER_BETA = 0.008
 FRAME_W, FRAME_H = 960, 540
 AVATAR_ANCHOR = (FRAME_W // 2, 195)   # avatar shoulder center in the world
 WALL_BEHIND_UNTIL = 0.90              # wall draws behind the avatar until this scale
-HIGHSCORE_PATH = '/Users/edison.zhu/hand-control/data/hole_in_wall_highscore.json'
+HIGHSCORE_PATH = DATA_DIR / 'hole_in_wall_highscore.json'
 
 SEGMENTS = [
     ('l_shoulder', 'l_elbow', 'lu'),

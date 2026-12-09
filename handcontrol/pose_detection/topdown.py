@@ -28,8 +28,8 @@ from mediapipe.tasks.python import vision
 
 from .detector import PoseDetector
 from .multi_pose import _model_path, trunk_hist, APPEARANCE_W, HIST_EMA
+from handcontrol.paths import MODEL_DIR
 
-MODEL_DIR = '/Users/edison.zhu/hand-control/data/models'
 YOLO_URL = ('https://github.com/ultralytics/assets/releases/latest/download/'
             'yolo11n.pt')
 

@@ -20,21 +20,17 @@ Controls:
     q              - quit
 """
 
-import sys
-from pathlib import Path
 
 import cv2
 import numpy as np
 
-ROOT = str(Path(__file__).resolve().parents[1])
-sys.path.insert(0, ROOT)
-from src.pose_detection.detector import PoseDetector
-from src.pose_detection.arm_mapping import arm_to_joints, grip_openness
-from src.arm.kinematics import Kinematics
-from src.arm.visualizer import ArmVisualizer2D
-from src.utils.filters import OneEuroFilter
+from handcontrol.pose_detection.detector import PoseDetector
+from handcontrol.pose_detection.arm_mapping import arm_to_joints, grip_openness
+from handcontrol.arm.kinematics import Kinematics
+from handcontrol.arm.visualizer import ArmVisualizer2D
+from handcontrol.utils.filters import OneEuroFilter
+from handcontrol.paths import ARM_CONFIG
 
-ARM_CONFIG = ROOT + '/data/arm_configs/3dof_arm.json'
 PANEL_H = 480
 SIM_W = 480
 WRIST_GAIN = 2.0       # amplify wrist bend -> claw sweep

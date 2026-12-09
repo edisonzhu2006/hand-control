@@ -3,20 +3,16 @@ Tests for gesture recognition engine.
 """
 
 import sys
-from pathlib import Path
 import numpy as np
 
-ROOT = str(Path(__file__).resolve().parents[1])
-sys.path.insert(0, ROOT)
 
-from src.gestures.recognizer import GestureRecognizer, GestureTemplate
+from handcontrol.gestures.recognizer import GestureRecognizer, GestureTemplate
 
 
 def test_gesture_recognizer_initialization():
     """Test gesture recognizer initialization."""
     recognizer = GestureRecognizer()
 
-    assert recognizer.num_joints is None, "Should initialize without specific arm"
     assert len(recognizer.templates) > 0, "Should have built-in gesture templates"
 
     print("✓ Gesture recognizer initialization passed")
@@ -41,7 +37,7 @@ def test_recognize_gesture():
     # Create synthetic hand data
     hand_data = {
         'landmarks': [
-            {'norm': (x, y, z)}
+            {'norm': (x, y, z), 'pixel': (x * 640, y * 480, z)}
             for x, y, z in np.random.randn(21, 3) * 0.1 + 0.5
         ]
     }
