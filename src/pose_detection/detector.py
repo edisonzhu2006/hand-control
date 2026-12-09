@@ -127,14 +127,15 @@ class PoseDetector:
             body[name + '_vis'] = float(lm.visibility)
         return body
 
-    def get_body3d(self, results):
+    def get_body3d(self, results, mirrored=False):
         """Extract the BODY joints as 3D world coordinates in meters.
 
         Uses MediaPipe's world landmarks: origin at the hip midpoint, x right,
         y down, z increasing away from the camera (so motion toward the camera
-        is negative z). Keys are anatomical sides (l_ = the person's left),
-        regardless of any display mirroring — callers that care about lead vs
-        rear hand want anatomy, not screen side.
+        is negative z). By default keys are anatomical sides (l_ = the person's
+        left), which is what lead vs rear hand logic wants. With mirrored=True
+        the side labels are swapped so keys mean screen side, matching
+        get_body(mirrored=True).
 
         Returns:
             A dict mapping each BODY key to an (x, y, z) array in meters plus
@@ -146,6 +147,11 @@ class PoseDetector:
         lms = results.pose_world_landmarks.landmark
         body = {}
         for name, idx in self.BODY.items():
+            if mirrored:
+                if name.startswith('l_'):
+                    name = 'r_' + name[2:]
+                elif name.startswith('r_'):
+                    name = 'l_' + name[2:]
             lm = lms[idx]
             body[name] = np.array([lm.x, lm.y, lm.z], dtype=float)
             body[name + '_vis'] = float(lm.visibility)

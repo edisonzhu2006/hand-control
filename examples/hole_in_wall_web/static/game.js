@@ -42,11 +42,26 @@ app.stage.addChild(root);
 const bgLayer = new PIXI.Container();
 const wallBehind = new PIXI.Container();
 const avatarG = new PIXI.Graphics();
+avatarG.pivot.set(W / 2, 470);          // scale about the feet
+avatarG.position.set(W / 2, 470);
 const wallFront = new PIXI.Container();
 const fxG = new PIXI.Graphics();
 const vignetteLayer = new PIXI.Container();
 const uiLayer = new PIXI.Container();
 root.addChild(bgLayer, wallBehind, avatarG, wallFront, fxG, vignetteLayer, uiLayer);
+
+// True-3D renderer: Three.js canvas under a transparent Pixi HUD. Classic
+// 2.5D stays as automatic fallback (or force it with ?classic).
+let use3d = false;
+if (typeof T3 !== 'undefined' && T3 && !location.search.includes('classic')) {
+  use3d = T3.init(W, H);
+  if (use3d) {
+    T3.canvas.id = 'three';
+    document.getElementById('wrap').prepend(T3.canvas);
+    app.renderer.background.alpha = 0;
+    bgLayer.visible = false;
+  }
+}
 
 try {
   if (app.renderer.type === PIXI.RENDERER_TYPE.WEBGL) {
@@ -237,6 +252,48 @@ function skeleton(anchor, pose, dims = SM) {
   return j;
 }
 
+// Perspective-project 3D world joints (meters, shoulder-centered) into
+// avatar space. Depth factors (dz) scale limb thickness: toward-camera
+// limbs grow, away-limbs shrink — the core of the 2.5D look.
+function project3d(P, anchor) {
+  const F = 1.5;   // virtual focal length in meters
+  const shc = [(P.l_shoulder[0] + P.r_shoulder[0]) / 2,
+               (P.l_shoulder[1] + P.r_shoulder[1]) / 2,
+               (P.l_shoulder[2] + P.r_shoulder[2]) / 2];
+  const sw = Math.hypot(P.r_shoulder[0] - P.l_shoulder[0],
+    P.r_shoulder[1] - P.l_shoulder[1], P.r_shoulder[2] - P.l_shoulder[2]);
+  const k = SM.shW / Math.max(0.22, sw);
+  const j = {}, dz = {};
+  const put = (key, w) => {
+    if (!w) return;   // joint filtered out (occluded / out of frame)
+    const rel = [w[0] - shc[0], w[1] - shc[1], w[2] - shc[2]];
+    const d = Math.max(0.7, Math.min(1.45, F / Math.max(0.5, F + rel[2])));
+    j[key] = [anchor.x + rel[0] * k * d, anchor.y + rel[1] * k * d];
+    dz[key] = d;
+  };
+  put('lSh', P.l_shoulder); put('rSh', P.r_shoulder);
+  put('lEl', P.l_elbow); put('lWr', P.l_wrist);
+  put('rEl', P.r_elbow); put('rWr', P.r_wrist);
+  put('lHip', P.l_hip); put('rHip', P.r_hip);
+  for (const [kk, name] of [['lKn', 'l_knee'], ['lAn', 'l_ankle'],
+    ['rKn', 'r_knee'], ['rAn', 'r_ankle']]) {
+    if (P[name]) put(kk, P[name]);
+  }
+  j.sc = [anchor.x, anchor.y]; dz.sc = 1;
+  if (j.lHip && j.rHip) {
+    j.hipc = [(j.lHip[0] + j.rHip[0]) / 2, (j.lHip[1] + j.rHip[1]) / 2];
+    dz.hipc = (dz.lHip + dz.rHip) / 2;
+  }
+  if (P.nose) {
+    const nr = [P.nose[0] - shc[0], P.nose[1] - shc[1], P.nose[2] - shc[2]];
+    const nd = Math.max(0.75, Math.min(1.4, F / Math.max(0.5, F + nr[2])));
+    dz.head = nd;
+    j.head = [anchor.x + nr[0] * k * nd * 0.55,
+              anchor.y + nr[1] * k * nd * 0.75 - SM.headR * 0.35];
+  }
+  return { j, dz };
+}
+
 const ARM_SEGS = { lu: ['lSh', 'lEl'], lf: ['lEl', 'lWr'], ru: ['rSh', 'rEl'], rf: ['rEl', 'rWr'] };
 const LEG_SEGS = [['lHip', 'lKn'], ['lKn', 'lAn'], ['rHip', 'rKn'], ['rKn', 'rAn']];
 
@@ -360,10 +417,27 @@ function ensureWall(state) {
 
 function drawAvatar(g, pose, face, segOk, anchor = ANCHOR, live = null) {
   g.clear();
-  const j = skeleton(anchor, pose);
+  let j, dz = {};
+  if (live && live.p3 && live.p3.l_shoulder && live.p3.r_shoulder) {
+    try {
+      const pr = project3d(live.p3, anchor);
+      j = pr.j; dz = pr.dz;
+    } catch (e) { j = null; }
+    // any joint the 3D pass is missing falls back to the relaxed 2D stance
+    const j2 = skeleton(anchor, pose);
+    if (!j) { j = j2; dz = {}; }
+    else {
+      for (const kk of Object.keys(j2)) {
+        if (!j[kk]) { j[kk] = j2[kk]; dz[kk] = 1; }
+      }
+    }
+  } else {
+    j = skeleton(anchor, pose);
+  }
+  const dep = (a, b) => ((dz[a] || 1) + (dz[b] || 1)) / 2;
   const t = SM.t;
   const line = (a, b, w, color) => {
-    g.lineStyle({ width: w, color, cap: PIXI.LINE_CAP.ROUND });
+    g.lineStyle({ width: w * dep(a, b), color, cap: PIXI.LINE_CAP.ROUND });
     g.moveTo(...j[a]).lineTo(...j[b]);
   };
 
@@ -406,11 +480,12 @@ function drawAvatar(g, pose, face, segOk, anchor = ANCHOR, live = null) {
   ];
   for (const [side, wr] of [['l', 'lWr'], ['r', 'rWr']]) {
     const shape = live && live.shapes ? live.shapes[side] : null;
+    const wd = dz[wr] || 1;
     if (!shape) {
-      g.beginFill(COL.extremity).drawCircle(...j[wr], t * 0.62).endFill();
+      g.beginFill(COL.extremity).drawCircle(...j[wr], t * 0.62 * wd).endFill();
       continue;
     }
-    const s = t * 1.05;   // wrist->middle-knuckle distance on the avatar
+    const s = t * 1.05 * wd;   // wrist->middle-knuckle distance, depth-scaled
     const px = (i) => [j[wr][0] + shape[i][0] * s, j[wr][1] + shape[i][1] * s];
     g.lineStyle({ width: 5, color: COL.extremity, cap: PIXI.LINE_CAP.ROUND,
       join: PIXI.LINE_JOIN.ROUND });
@@ -426,7 +501,7 @@ function drawAvatar(g, pose, face, segOk, anchor = ANCHOR, live = null) {
   }
 
   // head: clean circle, eyes only (no mouth — mouths read goofy at this scale)
-  const r = SM.headR;
+  const r = SM.headR * (dz.head || 1);
   g.lineStyle(4, COL.outline).beginFill(COL.fill)
     .drawCircle(...j.head, r).endFill().lineStyle(0);
   // specular highlight ties him into the stage lighting
@@ -465,30 +540,87 @@ function drawAvatar(g, pose, face, segOk, anchor = ANCHOR, live = null) {
         g.beginFill(0x23232b).drawCircle(cx, ey, Math.max(2.2, r / 9)).endFill();
       }
     }
-    // mouth mirrors the player's live expression
-    const smile = live && live.face ? live.face.smile : 0;
-    const open = live && live.face ? live.face.open : 0;
+    // mouth: draw the player's real lip contour when available
+    const face = live && live.face ? live.face : null;
     const my = j.head[1] + r * 0.38;
-    if (open > 0.25) {
-      g.lineStyle(3, 0x23232b).beginFill(0x361a1a)
-        .drawEllipse(ex, my, r * 0.2 + r * 0.1 * open, r * 0.32 * open)
-        .endFill().lineStyle(0);
-    } else if (smile > 0.12) {
-      g.lineStyle(3.2, 0x23232b);
-      const mr = r * (0.2 + 0.26 * smile);
-      const a0 = 0.2 * Math.PI, a1 = 0.8 * Math.PI;
-      g.moveTo(ex + mr * Math.cos(a0), my - r * 0.14 + mr * Math.sin(a0));
-      g.arc(ex, my - r * 0.14, mr, a0, a1);
+    if (face && face.mouth && face.mouth.o) {
+      // volumetric lips: shadow -> lip body -> interior -> teeth -> highlight
+      const ms = r * 2.3;   // lip rings are normalized by face width
+      const toPx = (ring, dy = 0) =>
+        ring.flatMap(pt => [ex + pt[0] * ms, my + pt[1] * ms + dy]);
+      const outer = toPx(face.mouth.o);
+      const inner = toPx(face.mouth.i);
+
+      g.beginFill(0x000000, 0.14).drawPolygon(toPx(face.mouth.o, r * 0.06)).endFill();
+      g.lineStyle({ width: 2, color: 0x8a4a42, join: PIXI.LINE_JOIN.ROUND });
+      g.beginFill(0xc9847a).drawPolygon(outer).endFill();
+      g.lineStyle(0);
+
+      const openAmt = face.open || 0;
+      if (openAmt > 0.12) {
+        // interior only when the jaw is actually open (the landmark ring
+        // never fully collapses, so unconditional fill reads as a slit)
+        const a = Math.min(1, (openAmt - 0.12) / 0.15);
+        g.beginFill(0x2a1114, a).drawPolygon(inner).endFill();
+      } else {
+        // closed: draw the lip seam instead
+        g.lineStyle({ width: 1.8, color: 0x7a4038, alpha: 0.9,
+          join: PIXI.LINE_JOIN.ROUND });
+        g.moveTo(inner[0], inner[1]);
+        for (let i = 2; i < inner.length; i += 2) g.lineTo(inner[i], inner[i + 1]);
+        g.closePath();
+        g.lineStyle(0);
+      }
+      if (openAmt > 0.22) {
+        // teeth hint clipped to the top of the inner mouth
+        let ix0 = 1e9, ix1 = -1e9, iy0 = 1e9, iy1 = -1e9;
+        for (let i = 0; i < inner.length; i += 2) {
+          ix0 = Math.min(ix0, inner[i]); ix1 = Math.max(ix1, inner[i]);
+          iy0 = Math.min(iy0, inner[i + 1]); iy1 = Math.max(iy1, inner[i + 1]);
+        }
+        const tw = (ix1 - ix0) * 0.62;
+        const th = Math.min((iy1 - iy0) * 0.34, r * 0.12);
+        g.beginFill(0xf5f1e8, 0.95)
+          .drawRoundedRect((ix0 + ix1) / 2 - tw / 2, iy0 + 1, tw, th, th / 2)
+          .endFill();
+      }
+      // lower-lip highlight for roundness (bottom arc of the outer ring)
+      g.lineStyle({ width: 2, color: 0xf2d9cd, alpha: 0.7,
+        cap: PIXI.LINE_CAP.ROUND });
+      const lo = face.mouth.o;
+      g.moveTo(ex + lo[11][0] * ms, my + lo[11][1] * ms + 1.5);
+      for (let i = 12; i <= 15; i++) {
+        g.lineTo(ex + lo[i][0] * ms, my + lo[i][1] * ms + 1.5);
+      }
       g.lineStyle(0);
     } else {
-      g.lineStyle(3, 0x23232b);
-      g.moveTo(ex - r * 0.16, my).lineTo(ex + r * 0.16, my);
-      g.lineStyle(0);
+      const smile = face ? face.smile : 0;
+      const open = face ? face.open : 0;
+      if (open > 0.25) {
+        g.lineStyle(3, 0x23232b).beginFill(0x361a1a)
+          .drawEllipse(ex, my, r * 0.2 + r * 0.1 * open, r * 0.32 * open)
+          .endFill().lineStyle(0);
+      } else if (smile > 0.12) {
+        g.lineStyle(3.2, 0x23232b);
+        const mr = r * (0.2 + 0.26 * smile);
+        const a0 = 0.2 * Math.PI, a1 = 0.8 * Math.PI;
+        g.moveTo(ex + mr * Math.cos(a0), my - r * 0.14 + mr * Math.sin(a0));
+        g.arc(ex, my - r * 0.14, mr, a0, a1);
+        g.lineStyle(0);
+      } else {
+        g.lineStyle(3, 0x23232b);
+        g.moveTo(ex - r * 0.16, my).lineTo(ex + r * 0.16, my);
+        g.lineStyle(0);
+      }
     }
   }
 }
 
 /* --------------------------------------------------------------------- ui */
+
+function setText(obj, str) {
+  if (obj.text !== str) obj.text = str;
+}
 
 const FONT = '"Luckiest Guy", "Arial Black", sans-serif';
 const FONT_UI = '"Rubik", "Helvetica Neue", sans-serif';
@@ -551,7 +683,10 @@ overHigh.position.set(W / 2, H / 2 + 40); overMode.position.set(W / 2, H / 2 + 7
 overHint.position.set(W / 2, H / 2 + 116);
 ui.over.addChild(overBg, overTitle, overScore, overHigh, overMode, overHint);
 
+let lastHeartsKey = null;
 function drawHearts(lives) {
+  if (lives === lastHeartsKey) return;
+  lastHeartsKey = lives;
   const g = ui.heartsG;
   g.clear();
   for (let i = 0; i < 3; i++) {
@@ -577,7 +712,11 @@ function drawMeter(match, threshold = PASS_THRESHOLD) {
   g.lineStyle(2, 0xffffff, 0.9).moveTo(px, y - 5).lineTo(px, y + h + 5).lineStyle(0);
 }
 
+let lastChipKey = null;
 function drawChip(angles) {
+  const key = angles ? JSON.stringify(angles) : null;
+  if (key === lastChipKey) return;
+  lastChipKey = key;
   const g = ui.chipG;
   g.clear();
   if (!angles) return;
@@ -713,6 +852,10 @@ const SFX = {
   perfect: () => { [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.12, 'square', 0.09, i * 0.07)); },
   crash: () => { noiseBurst(0.3, 0.18); beep(90, 0.35, 'sawtooth', 0.16); },
   gameover: () => { [392, 330, 262, 196].forEach((f, i) => beep(f, 0.22, 'triangle', 0.1, i * 0.18)); },
+  cheer: () => {   // crowd swell: layered noise + a few whistles
+    noiseBurst(0.7, 0.10); noiseBurst(0.9, 0.07, 0.15);
+    [1568, 1760, 2093].forEach((f, i) => beep(f, 0.16, 'sine', 0.03, 0.1 + i * 0.12));
+  },
 };
 
 /* ------------------------------------------------------------- state + io */
@@ -734,6 +877,7 @@ function connect() {
       if (ev === 'crash') { shake = 1; flashA = 0.55; burst(W / 2, H * 0.5); }
       if (ev === 'pass' || ev === 'perfect') {
         pulse = 1;
+        if (ev === 'perfect' || S.mult >= 3) SFX.cheer();
         const gain = S.lastGain || { points: 100 * S.mult, perfect: ev === 'perfect', bonus: 0 };
         popup(`+${gain.points}${gain.perfect ? '  PERFECT!' : ''}`, W / 2, 150, 0x66ff99);
         if (gain.bonus >= 10) popup(`hold bonus +${gain.bonus}`, W / 2, 186, 0xa8e6ff);
@@ -762,6 +906,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 't') sendKey('toggle2p');
   if (e.key === 'l') sendKey('togglelegs');
   if (e.key === 'm') { audioOn = !audioOn; if (!audioOn) speechSynthesis?.cancel(); }
+  if (e.key === 'h' && use3d) T3.nextLook();
   if (e.key === 'c' && S && S.state === 'GAME_OVER') downloadScoreCard();
 });
 
@@ -806,6 +951,7 @@ let bigPop = 1;
 let lastPoseName = '';
 let axSmooth = 0;
 let holeDxSmooth = 0;
+let prevState = '';
 
 app.ticker.add((dt) => {
   const dts = dt / 60;
@@ -833,28 +979,47 @@ app.ticker.add((dt) => {
   }
   if (S.state === 'MENU') lastPoseName = '';
 
-  // avatar breathes and steps sideways with the player
+  // avatar breathes, steps sideways, and moves in depth with the player
+  const depthScale = Math.max(0.7, Math.min(1.4, 1 + (S.depthDelta || 0) * 0.9));
+  avatarG.scale.set(use3d ? 0.0001 : depthScale);
+  avatarG.visible = !use3d;
   const breath = Math.sin(performance.now() / 640) * 2.2;
   axSmooth += ((S.ax || 0) - axSmooth) * Math.min(1, dts * 12);
   holeDxSmooth += ((S.holeDx || 0) - holeDxSmooth) * Math.min(1, dts * 14);
   const face = S.state === 'RESULT' ? (S.outcome === 'pass' ? 'win' : 'hit') : 'idle';
-  drawAvatar(avatarG, S.pose, face, S.state === 'WALL' ? S.segOk : null,
-    { x: ANCHOR.x + axSmooth, y: ANCHOR.y + breath },
-    { face: S.faceLive, hands: S.handsLive, fingers: S.fingersLive,
-      shapes: S.handShapes });
+  if (!use3d) {
+    drawAvatar(avatarG, S.pose, face, S.state === 'WALL' ? S.segOk : null,
+      { x: ANCHOR.x + axSmooth, y: ANCHOR.y + breath },
+      { face: S.faceLive, shapes: S.handShapes, p3: S.pose3d });
+  }
+
+  // 3D scene drives its own avatar + wall
+  if (use3d) {
+    if (S.state === 'WALL' && S.targetAngles && wallForPose !== S.poseName) {
+      T3.setWallTexture(buildWallTexture(S.targetAngles));
+      wallForPose = S.poseName;
+    }
+    T3.update(S, { p3: S.pose3d, face: S.faceLive, shapes: S.handShapes },
+      axSmooth, depthScale, face);
+  }
 
   // wall (sprite shifts horizontally for offset / sliding holes)
   wallBehind.removeChildren(); wallFront.removeChildren();
-  if (S.state === 'WALL') {
+  if (!use3d && S.state === 'WALL') {
+    if (prevState !== 'WALL') {
+      smoothScale = 0.22;                    // new wall starts at the horizon
+      if (wallSprite) wallSprite.alpha = 1;  // undo the fly-through fade
+    }
     ensureWall(S);
-    const target = 0.22 + 0.78 * Math.pow(S.progress, 2.2);
+    const target = (0.22 + 0.78 * Math.pow(S.progress, 2.2)) *
+      (1 + 0.18 * (S.depthReq || 0));
     smoothScale += (target - smoothScale) * Math.min(1, dts * 14);
     wallSprite.scale.set(smoothScale);
     wallSprite.position.x = W / 2 + holeDxSmooth * smoothScale;
     const fit = (S.match ?? 0) >= (S.passThreshold ?? PASS_THRESHOLD);
     wallSprite.tint = fit ? 0xccffcc : (S.tight ? 0xffe9b8 : 0xffffff);
     (smoothScale < 0.9 ? wallBehind : wallFront).addChild(wallSprite);
-  } else if (S.state === 'RESULT' && S.outcome === 'pass' && wallSprite) {
+  } else if (!use3d && S.state === 'RESULT' && S.outcome === 'pass' && wallSprite) {
     // brief impact hold (slow-mo beat), then accelerate through the hole
     const zt = Math.max(0, (S.resultT - 0.22) / 0.78);
     const z = 1 + 0.05 * Math.min(S.resultT / 0.22, 1) + 2.6 * Math.pow(zt, 1.6);
@@ -894,37 +1059,38 @@ app.ticker.add((dt) => {
   ui.heartsG.visible = S.state !== 'MENU';
   if (S.twoP && S.players && S.players.length === 2) {
     const arrow = (i) => (S.activeP === i ? '> ' : '   ');
-    ui.score.text = S.state === 'MENU' ? '' :
-      `${arrow(0)}P1  ${S.players[0].score}   ${'\u2665'.repeat(S.players[0].lives)}`;
-    ui.score2.text = S.state === 'MENU' ? '' :
-      `${arrow(1)}P2  ${S.players[1].score}   ${'\u2665'.repeat(S.players[1].lives)}`;
+    setText(ui.score, S.state === 'MENU' ? '' :
+      `${arrow(0)}P1  ${S.players[0].score}   ${'\u2665'.repeat(S.players[0].lives)}`);
+    setText(ui.score2, S.state === 'MENU' ? '' :
+      `${arrow(1)}P2  ${S.players[1].score}   ${'\u2665'.repeat(S.players[1].lives)}`);
     ui.heartsG.visible = false;
   } else {
-    ui.score.text = S.state === 'MENU' ? '' : `SCORE ${S.score}`;
-    ui.score2.text = '';
+    setText(ui.score, S.state === 'MENU' ? '' : `SCORE ${S.score}`);
+    setText(ui.score2, '');
   }
-  ui.level.text = S.state === 'MENU' ? '' : `LVL ${S.level}   x${S.mult}`;
+  setText(ui.level, S.state === 'MENU' ? '' : `LVL ${S.level}   x${S.mult}`);
   ui.over.visible = false;
-  ui.big.text = ''; ui.sub.text = '';
-  ui.poseName.text = ''; ui.timer.text = '';
-  menuTitle.text = ''; menuSub.text = ''; menuHigh.text = '';
-  lockText.text = ''; reqText.text = '';
+  setText(ui.big, ''); setText(ui.sub, '');
+  setText(ui.poseName, ''); setText(ui.timer, '');
+  setText(menuTitle, ''); setText(menuSub, ''); setText(menuHigh, '');
+  setText(lockText, ''); setText(reqText, '');
   drawMeter(null); drawChip(null);
 
   if (S.state === 'MENU') {
-    menuTitle.text = 'HOLE IN THE WALL';
+    setText(menuTitle, 'HOLE IN THE WALL');
     menuSub.text = 'SPACE - start    D - daily    ' +
       `T - 2 player: ${S.twoP ? 'ON' : 'OFF'}    ` +
       `L - leg mode: ${S.legMode ? 'ON' : 'OFF'}    M - mute`;
     menuHigh.text = `high score ${S.highScore}` +
       (S.dailyBest ? `    daily best ${S.dailyBest}` : '');
   } else if (S.state === 'HANDOFF') {
-    ui.big.text = `PLAYER ${S.activeP + 1} - GET READY!`;
+    setText(ui.big, `PLAYER ${S.activeP + 1} - GET READY!`);
     ui.sub.text = 'swap places!';
   }
 
   if (S.state === 'WALL') {
-    ui.poseName.text = S.poseName + (S.tight ? '  -  TIGHT x2!' : '');
+    setText(ui.poseName, S.poseName + (S.tight ? '  -  TIGHT x2!' : '') +
+      (S.depthReq ? (S.depthReq > 0 ? '  -  STEP CLOSER' : '  -  STEP BACK') : ''));
     const reqs = [];
     if (S.faceReq) {
       reqs.push(`${S.faceReq === 'smile' ? 'SMILE' : 'WOW MOUTH'} ${S.segOk && S.segOk.face ? 'OK!' : '...'}`);
@@ -932,10 +1098,10 @@ app.ticker.add((dt) => {
     if (S.handsReq) {
       reqs.push(`${S.handsReq.toUpperCase()} HANDS ${S.segOk && S.segOk.hands ? 'OK!' : '...'}`);
     }
-    reqText.text = reqs.join('    ');
+    setText(reqText, reqs.join('    '));
     reqText.style.fill = (S.segOk && ((S.faceReq && !S.segOk.face) ||
       (S.handsReq && !S.segOk.hands))) ? 0xffc85c : 0x7ce89a;
-    ui.timer.text = `${S.timeLeft.toFixed(1)}s`;
+    setText(ui.timer, `${S.timeLeft.toFixed(1)}s`);
     ui.timer.style.fill = S.timeLeft > 2 ? 0xffffff : 0xff6666;
     drawMeter(S.match, S.passThreshold ?? PASS_THRESHOLD);
     drawChip(S.targetAngles);
@@ -950,16 +1116,17 @@ app.ticker.add((dt) => {
     if (S.segOk && S.segOk.pos === false && Math.abs(stepErr) > 55) {
       lockText.text = stepErr > 0 ? 'STEP RIGHT  -->' : '<--  STEP LEFT';
       lockText.style.fill = 0xffc85c;
+    } else if (S.segOk && S.segOk.depth === false) {
+      lockText.text = S.depthReq > 0 ? 'STEP CLOSER!' : 'STEP BACK!';
+      lockText.style.fill = 0xffc85c;
     } else {
       lockText.style.fill = 0x7ce89a;
     }
   } else if (S.state === 'COUNTDOWN') {
-    ui.big.text = S.countdown > 0 ? String(S.countdown) : 'GO!';
-    const pulse = 1 + 0.25 * (1 - ((S.countdown ?? 0) % 1));
-    ui.big.scale.set(1);
-    ui.sub.text = 'Mirror the stickman with your body';
+    setText(ui.big, S.countdown > 0 ? String(S.countdown) : 'GO!');
+    setText(ui.sub, 'Mirror the stickman with your body');
   } else if (S.state === 'RESULT') {
-    ui.big.text = S.outcome === 'pass' ? 'THROUGH!' : 'CRASHED!';
+    setText(ui.big, S.outcome === 'pass' ? 'THROUGH!' : 'CRASHED!');
     ui.big.style.fill = S.outcome === 'pass' ? 0x66ff99 : 0xff5555;
   } else if (S.state === 'GAME_OVER') {
     ui.over.visible = true;
@@ -990,4 +1157,5 @@ app.ticker.add((dt) => {
   bigPop = Math.min(1, bigPop + dts * 3.5);
   const over = 1 - bigPop;
   ui.big.scale.set(1 + 0.7 * over * over);
+  prevState = S.state;
 });
